@@ -209,6 +209,51 @@ export interface HealthResponse {
   status: string;
   version: string;
   service: string;
+  environment?: string;
+  auth_required?: boolean;
+  database_status?: string;
+  database_backend?: string;
+  whisper_model?: string;
+  whisper_loaded?: boolean;
+  transcription_mode?: string;
+  low_memory_mode?: boolean;
+  ai_credentials_configured?: boolean;
+  demo_mode_enabled?: boolean;
+}
+
+export interface AccessStatusResponse {
+  environment: string;
+  auth_required: boolean;
+  access_configured: boolean;
+  multi_user_isolation: boolean;
+  registration_enabled: boolean;
+  invite_code_required: boolean;
+  demo_mode_enabled: boolean;
+  database_backend: string;
+  transcription_mode: string;
+  notice: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  user_id: string;
+  email: string;
+  expires_in_seconds: number;
+}
+
+export interface AccessVerifyResponse {
+  authenticated: boolean;
+  owner_id: string;
+  message: string;
+}
+
+export interface DemoOverviewResponse {
+  is_demo: boolean;
+  notice: string;
+  sample_session: SessionDetailResponse;
+  sample_coaching: CoachingEvaluationResponse;
+  sample_analytics: AnalyticsDashboardResponse;
 }
 
 export interface DeliveryAlert {
@@ -284,6 +329,9 @@ export interface CoachingEvaluationResponse {
   top_strengths: string[];
   areas_for_improvement: string[];
   sample_polished_excerpt?: string | null;
+  evaluation_mode?: string;
+  ai_credentials_configured?: boolean;
+  is_verified_scoring?: boolean;
   ethical_disclaimer: string;
 }
 

@@ -16,9 +16,11 @@ import {
   Clock,
   Target,
   Lightbulb,
+  RefreshCw,
 } from "lucide-react";
 import { api } from "../services/api";
 import { AudioMeter } from "./AudioMeter";
+import { requestPracticeMediaStream } from "../utils/media";
 import {
   CategorySummary,
   DeliveryAlert,
@@ -105,6 +107,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
 
   // Media states
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null);
+  const [isInitializingMedia, setIsInitializingMedia] = useState(false);
   const [hasCamera, setHasCamera] = useState(true);
   const [hasMic, setHasMic] = useState(true);
   const [isRecording, setIsRecording] = useState(false);
@@ -124,11 +127,11 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const pendingChunkEncodesRef = useRef<Promise<void>[]>([]);
   const timerIntervalRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsFailedRef = useRef<boolean>(false);
   const wsTimeoutRef = useRef<number | null>(null);
-  const frameIntervalRef = useRef<number | null>(null);
 
   // Stop camera & mic on unmount or mode switch
   const cleanupMedia = useCallback(() => {
@@ -139,10 +142,6 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
-    }
-    if (frameIntervalRef.current) {
-      clearInterval(frameIntervalRef.current);
-      frameIntervalRef.current = null;
     }
     if (wsTimeoutRef.current) {
       clearTimeout(wsTimeoutRef.current);
@@ -160,32 +159,21 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
     };
   }, [cleanupMedia]);
 
-  // Request user camera and microphone
+  // Request user camera and microphone with HTTPS / secure-context guard
   const initializeMedia = async () => {
-    try {
-      setErrorMessage(null);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
-      });
-      setMediaStream(stream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
-    } catch {
-      // Try audio-only fallback
-      try {
-        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        setMediaStream(audioStream);
-        setHasCamera(false);
-      } catch (err: unknown) {
-        setHasMic(false);
-        setHasCamera(false);
-        setErrorMessage(
-          `Could not access microphone/camera: ${err instanceof Error ? err.message : String(err)}. You can still upload recorded audio files below.`
-        );
-      }
+    setIsInitializingMedia(true);
+    setErrorMessage(null);
+    const result = await requestPracticeMediaStream();
+    setMediaStream(result.stream);
+    setHasCamera(result.hasCamera);
+    setHasMic(result.hasMic);
+    if (result.error) {
+      setErrorMessage(result.error);
     }
+    if (videoRef.current && result.stream && result.hasCamera) {
+      videoRef.current.srcObject = result.stream;
+    }
+    setIsInitializingMedia(false);
   };
 
   useEffect(() => {
@@ -225,11 +213,12 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
   };
 
   // Start recording
-  const handleStartRecording = () => {
+  const handleStartRecording = async () => {
     if (!mediaStream) return;
     setErrorMessage(null);
     setLiveAlerts([]);
     audioChunksRef.current = [];
+    pendingChunkEncodesRef.current = [];
     wsFailedRef.current = false;
     if (wsTimeoutRef.current) {
       clearTimeout(wsTimeoutRef.current);
@@ -255,94 +244,122 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
       const recorder = new MediaRecorder(audioStream, { mimeType });
       mediaRecorderRef.current = recorder;
 
-      // Real-time WebSocket connection if enabled
-      if (useRealtimeWs) {
-        try {
-          const wsUrl = api.getWebSocketUrl();
-          const ws = new WebSocket(wsUrl);
-          wsRef.current = ws;
-
-          ws.onopen = () => {
-            ws.send(
-              JSON.stringify({
-                type: "stream_start",
-                config: {
-                  title: questionTitle,
-                  language: "en",
-                  save_to_database: true,
-                },
-              })
-            );
-          };
-
-          ws.onmessage = async (event) => {
-            try {
-              const msg = JSON.parse(event.data);
-              if (msg.type === "alert" && msg.alert) {
-                addLiveAlert(msg.alert);
-              } else if (msg.type === "final_report" && msg.report) {
-                // Final report arrived
-                if (wsTimeoutRef.current) {
-                  clearTimeout(wsTimeoutRef.current);
-                  wsTimeoutRef.current = null;
-                }
-                if (msg.report.saved_to_db && msg.report.session_id) {
-                  try {
-                    const saved = await api.getSession(msg.report.session_id);
-                    setIsProcessing(false);
-                    onSessionCreated(saved);
-                    return;
-                  } catch (e) {
-                    console.warn("Could not retrieve session from WS report:", e);
-                  }
-                }
-                // Fallback to batch upload if session was not saved or had no metrics
-                const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-                await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
-              }
-            } catch {
-              // Non-JSON WS frame
-            }
-          };
-
-          ws.onerror = () => {
-            // WS failed; gracefully fallback to batch upload
-            wsFailedRef.current = true;
-          };
-
-          ws.onclose = () => {
-            // WS connection closed
-          };
-        } catch {
-          wsFailedRef.current = true;
-        }
-      }
-
       let elapsedSec = 0;
 
-      recorder.ondataavailable = async (event) => {
+      // Connect WebSocket and wait briefly for handshake before starting MediaRecorder
+      // so chunk 0 (containing container header) is never lost.
+      if (useRealtimeWs) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finishInit = () => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          };
+          const connectTimer = window.setTimeout(() => {
+            wsFailedRef.current = true;
+            finishInit();
+          }, 3000);
+
+          try {
+            const wsUrl = api.getWebSocketUrl();
+            const ws = new WebSocket(wsUrl);
+            wsRef.current = ws;
+
+            ws.onopen = () => {
+              ws.send(
+                JSON.stringify({
+                  type: "stream_start",
+                  config: {
+                    title: questionTitle,
+                    notes: sessionNotes.trim() || undefined,
+                    language: "en",
+                    save_to_database: true,
+                  },
+                })
+              );
+            };
+
+            ws.onmessage = async (event) => {
+              try {
+                const msg = JSON.parse(event.data);
+                if (msg.type === "stream_ready") {
+                  clearTimeout(connectTimer);
+                  finishInit();
+                } else if (msg.type === "alert" && msg.alert) {
+                  addLiveAlert(msg.alert);
+                } else if (msg.type === "error" && msg.message) {
+                  console.warn("WebSocket server notice:", msg.message);
+                } else if (msg.type === "final_report" && msg.report) {
+                  if (wsTimeoutRef.current) {
+                    clearTimeout(wsTimeoutRef.current);
+                    wsTimeoutRef.current = null;
+                  }
+                  if (msg.report.saved_to_db && msg.report.session_id && msg.report.audio_metrics) {
+                    try {
+                      const saved = await api.getSession(msg.report.session_id);
+                      setIsProcessing(false);
+                      setProcessingStatus("");
+                      onSessionCreated(saved);
+                      return;
+                    } catch (e) {
+                      console.warn("Could not retrieve session from WS report:", e);
+                    }
+                  }
+                  const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+                  await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
+                }
+              } catch {
+                // Non-JSON WS frame
+              }
+            };
+
+            ws.onerror = () => {
+              wsFailedRef.current = true;
+              clearTimeout(connectTimer);
+              finishInit();
+            };
+
+            ws.onclose = () => {
+              clearTimeout(connectTimer);
+              finishInit();
+            };
+          } catch {
+            wsFailedRef.current = true;
+            clearTimeout(connectTimer);
+            finishInit();
+          }
+        });
+      }
+
+      recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           audioChunksRef.current.push(event.data);
 
-          // Stream chunk over WebSocket if open
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && !wsFailedRef.current) {
-            try {
-              const b64 = await blobToBase64(event.data);
-              wsRef.current.send(
-                JSON.stringify({
-                  type: "audio_chunk",
-                  data: b64,
-                  elapsed_seconds: elapsedSec,
-                })
-              );
-            } catch {
-              // Ignore chunk streaming error
-            }
+            const encodePromise = blobToBase64(event.data)
+              .then((b64) => {
+                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(
+                    JSON.stringify({
+                      type: "audio_chunk",
+                      data: b64,
+                      elapsed_seconds: elapsedSec,
+                    })
+                  );
+                }
+              })
+              .catch(() => {
+                // Ignore chunk streaming error
+              });
+            pendingChunkEncodesRef.current.push(encodePromise);
           }
         }
       };
 
       recorder.onstop = async () => {
+        await Promise.allSettled(pendingChunkEncodesRef.current);
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
 
         if (audioBlob.size < 500) {
@@ -351,23 +368,30 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
           setErrorMessage(
             "Recording was too short or no audio was detected. Please record for at least a few seconds."
           );
+          if (wsRef.current) {
+            wsRef.current.close();
+            wsRef.current = null;
+          }
           return;
         }
 
-        // If WebSocket is active, request stop
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && !wsFailedRef.current) {
           setIsProcessing(true);
           setProcessingStatus("Consolidating live stream metrics...");
           wsRef.current.send(JSON.stringify({ type: "stream_stop" }));
 
-          // Safety timeout: if WS final_report doesn't arrive within 10s, process via batch fallback
+          // Safety timeout for cold transcription
           wsTimeoutRef.current = window.setTimeout(async () => {
             console.warn("WebSocket final_report timeout, falling back to batch upload");
+            wsFailedRef.current = true;
             await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
-          }, 10000);
+          }, 30000);
         } else {
-          // Standard batch fallback
-          await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec || recordingSeconds);
+          await processAndSaveSession(
+            audioBlob,
+            "practice_recording.webm",
+            elapsedSec || recordingSeconds
+          );
         }
       };
 
@@ -379,24 +403,6 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
         elapsedSec += 1;
         setRecordingSeconds((prev) => prev + 1);
       }, 1000);
-
-      // Stream landmark samples every 1000ms if camera active and WS open
-      frameIntervalRef.current = window.setInterval(() => {
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          const jitter = Math.sin(elapsedSec * 0.3) * 0.01;
-          wsRef.current.send(
-            JSON.stringify({
-              type: "visual_frame",
-              frame: {
-                timestamp: elapsedSec,
-                nose_tip: hasCamera ? { x: 0.5 + jitter, y: 0.45 } : null,
-                left_iris: hasCamera ? { x: 0.44 + jitter, y: 0.42 } : null,
-                right_iris: hasCamera ? { x: 0.56 + jitter, y: 0.42 } : null,
-              },
-            })
-          );
-        }
-      }, 1000);
     } catch (err: unknown) {
       setErrorMessage(`Failed to start recording: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -407,10 +413,6 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
-    }
-    if (frameIntervalRef.current) {
-      clearInterval(frameIntervalRef.current);
-      frameIntervalRef.current = null;
     }
     if (mediaRecorderRef.current && isRecording) {
       mediaRecorderRef.current.stop();
@@ -440,7 +442,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
     }
   };
 
-  // Process and save session to backend (batch path)
+  // Process and save session to backend (batch path — no synthetic visual metrics)
   const processAndSaveSession = async (
     audioData: Blob | File,
     filename: string,
@@ -454,42 +456,18 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
     try {
       setProcessingStatus("Transcribing speech with faster-whisper and computing delivery metrics...");
       const audioAnalysis = await api.analyzeAudio(audioData, filename, 0.5, "en");
-
-      setProcessingStatus("Calculating privacy-preserving geometric delivery mechanics...");
-      const duration = audioAnalysis.metrics.total_duration_seconds || durationSeconds || 30.0;
-      const sampleCount = Math.max(10, Math.min(300, Math.round(duration * 10)));
-      const syntheticFrames = [];
-
-      for (let i = 0; i < sampleCount; i++) {
-        const t = (i / sampleCount) * duration;
-        const jitter = Math.sin(i * 0.2) * 0.015;
-        syntheticFrames.push({
-          timestamp: t,
-          nose_tip: { x: 0.5 + jitter, y: 0.45 + jitter * 0.5, z: 0.0 },
-          left_eye_inner: { x: 0.46 + jitter, y: 0.42 },
-          left_eye_outer: { x: 0.42 + jitter, y: 0.42 },
-          left_iris: { x: 0.44 + jitter * 0.8, y: 0.42 },
-          right_eye_inner: { x: 0.54 + jitter, y: 0.42 },
-          right_eye_outer: { x: 0.58 + jitter, y: 0.42 },
-          right_iris: { x: 0.56 + jitter * 0.8, y: 0.42 },
-          left_wrist: { x: 0.35 + Math.sin(i * 0.5) * 0.05, y: 0.85 },
-          right_wrist: { x: 0.65 - Math.sin(i * 0.5) * 0.05, y: 0.85 },
-        });
-      }
-
-      const visualAnalysis = await api.analyzeVisual(syntheticFrames, duration);
+      const duration = audioAnalysis.metrics.total_duration_seconds || durationSeconds || 0;
 
       setProcessingStatus("Persisting session metrics and feature vectors to database...");
       const savedSession = await api.createSession({
         title: questionTitle,
         notes: sessionNotes.trim() || undefined,
-        language: "en",
+        language: audioAnalysis.language || "en",
         duration_seconds: duration,
         transcript: audioAnalysis.transcript,
         audio_metrics: audioAnalysis.metrics,
         audio_segments: audioAnalysis.segments,
         audio_words: audioAnalysis.words,
-        visual_metrics: visualAnalysis.metrics,
       });
 
       onSessionCreated(savedSession);
@@ -751,10 +729,16 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
                 type="button"
                 className="btn-primary btn-record"
                 onClick={handleStartRecording}
-                disabled={isProcessing || !mediaStream}
+                disabled={isProcessing || isInitializingMedia || !mediaStream}
               >
-                <Mic size={20} />
-                <span>Start Practice Answer</span>
+                {isInitializingMedia ? (
+                  <Loader2 size={20} className="spinner" />
+                ) : (
+                  <Mic size={20} />
+                )}
+                <span>
+                  {isInitializingMedia ? "Initializing Devices..." : "Start Practice Answer"}
+                </span>
               </button>
             ) : (
               <button
@@ -767,13 +751,27 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
                 <span>Finish & Analyze ({formatTime(recordingSeconds)})</span>
               </button>
             )}
+
+            {!mediaStream && !isInitializingMedia && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={initializeMedia}
+                disabled={isRecording || isProcessing}
+              >
+                <RefreshCw size={16} />
+                <span>Retry Camera &amp; Mic</span>
+              </button>
+            )}
           </div>
 
           <div className="privacy-callout">
             <HelpCircle size={16} />
             <span>
-              <strong>Candidate Privacy Guarantee:</strong> Raw video frames are processed client-side.
-              The backend strictly stores transcripts, acoustic pacing, and geometric stability metrics.
+              <strong>Beta Privacy &amp; Visual Tracking Notice:</strong> Raw video is never uploaded or
+              stored. Automated client-side landmark extraction is disabled in this beta build; the
+              camera preview acts as a live framing guide while spoken audio is transcribed and
+              analyzed.
             </span>
           </div>
         </div>

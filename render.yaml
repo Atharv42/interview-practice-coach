@@ -1,0 +1,64 @@
+# Render Free Tier Blueprint for Interview Practice Coach Backend
+# Note: Free tier spins down after 15m idle, has 512 MB RAM, and uses ephemeral disk.
+# Persistence MUST use external Neon PostgreSQL via DATABASE_URL.
+services:
+  - type: web
+    name: interview-practice-coach-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: ENVIRONMENT
+        value: staging
+      - key: LOG_LEVEL
+        value: INFO
+      - key: ENABLE_API_DOCS
+        value: "false"
+      - key: LOW_MEMORY_MODE
+        value: "true"
+      - key: TRANSCRIPTION_PROVIDER
+        value: auto
+      - key: ENABLE_LOCAL_WHISPER
+        value: "true"
+      - key: WHISPER_MODEL_SIZE
+        value: tiny
+      - key: WHISPER_DEVICE
+        value: cpu
+      - key: WHISPER_COMPUTE_TYPE
+        value: int8
+      - key: WHISPER_CPU_THREADS
+        value: "1"
+      - key: WHISPER_PRELOAD
+        value: "false"
+      - key: MAX_CONCURRENT_TRANSCRIPTIONS
+        value: "1"
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "25"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: ALLOW_UNAUTHENTICATED_ACCESS
+        value: "false"
+      - key: ALLOW_OPEN_REGISTRATION
+        value: "false"
+      - key: DEMO_MODE_ENABLED
+        value: "true"
+      # Configure these manually in Render Dashboard (sync: false prevents storing secrets in git):
+      - key: DATABASE_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: AUTH_SECRET
+        sync: false
+      - key: BETA_ACCESS_TOKEN
+        sync: false
+      - key: TRANSCRIPTION_API_KEY
+        sync: false
+      - key: AI_COACHING_API_KEY
+        sync: false

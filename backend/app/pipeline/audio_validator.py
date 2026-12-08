@@ -70,46 +70,52 @@ def inspect_audio_header(header_bytes: bytes, ext: str) -> bool:
     """Check magic bytes for known audio container signatures.
 
     Returns:
-        True if header matches known signature or is plausible.
+        True if header matches the expected signature for the file extension.
     """
     if len(header_bytes) < 4:
         return False
 
     # RIFF....WAVE
-    if ext == ".wav" and header_bytes[:4] == b"RIFF":
-        return True
+    if ext == ".wav":
+        return (
+            len(header_bytes) >= 12
+            and header_bytes[:4] == b"RIFF"
+            and header_bytes[8:12] == b"WAVE"
+        )
     # ID3 or MPEG sync frames
-    if ext == ".mp3" and (
-        header_bytes[:3] == b"ID3" or header_bytes[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
-    ):
-        return True
+    if ext == ".mp3":
+        if header_bytes[:3] == b"ID3":
+            return True
+        return (
+            len(header_bytes) >= 2 and header_bytes[0] == 0xFF and (header_bytes[1] & 0xE0) == 0xE0
+        )
     # OGG container
-    if ext == ".ogg" and header_bytes[:4] == b"OggS":
-        return True
+    if ext == ".ogg":
+        return header_bytes[:4] == b"OggS"
     # FLAC signature
-    if ext == ".flac" and header_bytes[:4] == b"fLaC":
-        return True
+    if ext == ".flac":
+        return header_bytes[:4] == b"fLaC"
     # Matroska / WebM
-    if ext == ".webm" and header_bytes[:4] == b"\x1a\x45\xdf\xa3":
-        return True
+    if ext == ".webm":
+        return header_bytes[:4] == b"\x1a\x45\xdf\xa3"
     # MP4 / M4A (ftyp box)
-    if ext == ".m4a" and (len(header_bytes) >= 8 and header_bytes[4:8] == b"ftyp"):
-        return True
+    if ext == ".m4a":
+        return len(header_bytes) >= 8 and header_bytes[4:8] == b"ftyp"
 
-    # If format header doesn't strictly match static magic byte (e.g., custom encoder wrapper),
-    # let deeper decoder handle it rather than rejecting valid subtle variants.
-    return True
+    return False
 
 
 async def save_and_validate_upload(
     upload_file: UploadFile,
     target_dir: str,
+    max_bytes: int | None = None,
 ) -> tuple[str, int]:
     """Safely stream upload to disk, enforcing size limits and header validity.
 
     Args:
         upload_file: FastAPI UploadFile.
         target_dir: Directory where temporary file will be written.
+        max_bytes: Optional maximum file size in bytes (defaults to configured limit).
 
     Returns:
         Tuple of (saved_file_path, total_size_bytes).
@@ -117,6 +123,11 @@ async def save_and_validate_upload(
     Raises:
         HTTPException: If file is too small, too large, or malformed.
     """
+    from app.config import load_settings
+
+    effective_max_bytes = (
+        max_bytes if max_bytes is not None else load_settings().max_upload_size_bytes
+    )
     ext = validate_audio_metadata(upload_file)
     os.makedirs(target_dir, exist_ok=True)
 
@@ -136,12 +147,12 @@ async def save_and_validate_upload(
                 if not header_bytes:
                     header_bytes = chunk[:16]
 
-                if total_bytes > MAX_FILE_SIZE_BYTES:
+                if total_bytes > effective_max_bytes:
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
                         detail=(
                             f"File size exceeds maximum allowed limit of "
-                            f"{MAX_FILE_SIZE_BYTES // (1024 * 1024)} MB."
+                            f"{effective_max_bytes // (1024 * 1024)} MB."
                         ),
                     )
                 f.write(chunk)

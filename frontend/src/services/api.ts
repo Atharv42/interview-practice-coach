@@ -3,8 +3,12 @@
  */
 
 import {
+  AccessStatusResponse,
+  AccessVerifyResponse,
   AnalyticsDashboardResponse,
   AudioAnalysisResponse,
+  AuthTokenResponse,
+  DemoOverviewResponse,
   HealthResponse,
   SessionCreateRequest,
   SessionDeleteResponse,
@@ -21,16 +25,94 @@ import {
   QuestionListResponse,
 } from "../types";
 
-const API_BASE = "";
+const BETA_TOKEN_STORAGE_KEY = "ipc_beta_access_token";
+const AUTH_MODE_STORAGE_KEY = "ipc_auth_mode";
+const AUTH_EMAIL_STORAGE_KEY = "ipc_auth_email";
+
+function normalizeBaseUrl(raw?: string): string {
+  return (raw ?? "").trim().replace(/\/+$/, "");
+}
+
+const API_BASE = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
+const CONFIGURED_WS_BASE = normalizeBaseUrl(
+  import.meta.env.VITE_WS_BASE_URL || import.meta.env.VITE_WS_URL
+);
+
+export function getStoredAuthToken(): string {
+  if (typeof window !== "undefined") {
+    const stored = window.sessionStorage.getItem(BETA_TOKEN_STORAGE_KEY);
+    if (stored && stored.trim()) {
+      return stored.trim();
+    }
+  }
+  return "";
+}
+
+export function getStoredAuthMode(): "bearer" | "beta_key" {
+  if (typeof window !== "undefined") {
+    const mode = window.sessionStorage.getItem(AUTH_MODE_STORAGE_KEY);
+    if (mode === "bearer" || mode === "beta_key") {
+      return mode;
+    }
+  }
+  return "bearer";
+}
+
+export function getStoredAuthEmail(): string {
+  if (typeof window !== "undefined") {
+    return window.sessionStorage.getItem(AUTH_EMAIL_STORAGE_KEY) || "";
+  }
+  return "";
+}
+
+export function setAuthSession(
+  token: string,
+  mode: "bearer" | "beta_key",
+  email?: string
+): void {
+  if (typeof window !== "undefined") {
+    window.sessionStorage.setItem(BETA_TOKEN_STORAGE_KEY, token.trim());
+    window.sessionStorage.setItem(AUTH_MODE_STORAGE_KEY, mode);
+    if (email) {
+      window.sessionStorage.setItem(AUTH_EMAIL_STORAGE_KEY, email);
+    } else {
+      window.sessionStorage.removeItem(AUTH_EMAIL_STORAGE_KEY);
+    }
+  }
+}
+
+export function clearAuthSession(): void {
+  if (typeof window !== "undefined") {
+    window.sessionStorage.removeItem(BETA_TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(AUTH_MODE_STORAGE_KEY);
+    window.sessionStorage.removeItem(AUTH_EMAIL_STORAGE_KEY);
+  }
+}
+
+function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const token = getStoredAuthToken();
+  if (token) {
+    if (getStoredAuthMode() === "beta_key") {
+      headers["X-Beta-Access-Key"] = token;
+    } else {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  }
+  return headers;
+}
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("ipc:unauthorized"));
+    }
     let errorMessage = `HTTP ${res.status}: ${res.statusText}`;
     try {
       const errorJson = await res.json();
       if (errorJson.detail) {
-        errorMessage = typeof errorJson.detail === "string" 
-          ? errorJson.detail 
+        errorMessage = typeof errorJson.detail === "string"
+          ? errorJson.detail
           : JSON.stringify(errorJson.detail);
       } else if (errorJson.error) {
         errorMessage = `${errorJson.error}: ${errorJson.detail || ""}`;
@@ -53,6 +135,72 @@ export const api = {
   },
 
   /**
+   * Check whether staging/beta access protection is enabled
+   */
+  async getAccessStatus(): Promise<AccessStatusResponse> {
+    const res = await fetch(`${API_BASE}/api/v1/auth/status`);
+    return handleResponse<AccessStatusResponse>(res);
+  },
+
+  /**
+   * Register an isolated beta user account
+   */
+  async registerAccount(
+    email: string,
+    password: string,
+    inviteCode?: string
+  ): Promise<AuthTokenResponse> {
+    const res = await fetch(`${API_BASE}/api/v1/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: email.trim(),
+        password,
+        invite_code: inviteCode?.trim() || undefined,
+      }),
+    });
+    return handleResponse<AuthTokenResponse>(res);
+  },
+
+  /**
+   * Sign in to an isolated beta account
+   */
+  async loginAccount(email: string, password: string): Promise<AuthTokenResponse> {
+    const res = await fetch(`${API_BASE}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+    return handleResponse<AuthTokenResponse>(res);
+  },
+
+  /**
+   * Verify an active bearer token or beta access key
+   */
+  async verifyAccessToken(
+    token: string,
+    mode: "bearer" | "beta_key" = "beta_key"
+  ): Promise<AccessVerifyResponse> {
+    const headers: Record<string, string> =
+      mode === "beta_key"
+        ? { "X-Beta-Access-Key": token.trim() }
+        : { Authorization: `Bearer ${token.trim()}` };
+    const res = await fetch(`${API_BASE}/api/v1/auth/verify`, {
+      method: "POST",
+      headers,
+    });
+    return handleResponse<AccessVerifyResponse>(res);
+  },
+
+  /**
+   * Load read-only Safe Demo Mode preview (no auth required, no private DB access)
+   */
+  async getDemoOverview(): Promise<DemoOverviewResponse> {
+    const res = await fetch(`${API_BASE}/api/v1/demo/overview`);
+    return handleResponse<DemoOverviewResponse>(res);
+  },
+
+  /**
    * Upload audio recording for transcription and acoustic mechanics analysis
    */
   async analyzeAudio(
@@ -70,6 +218,7 @@ export const api = {
 
     const res = await fetch(`${API_BASE}/api/v1/audio/analyze`, {
       method: "POST",
+      headers: buildAuthHeaders(),
       body: formData,
     });
     return handleResponse<AudioAnalysisResponse>(res);
@@ -84,7 +233,7 @@ export const api = {
   ): Promise<VisualAnalysisResponse> {
     const res = await fetch(`${API_BASE}/api/v1/visual/analyze`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         recording_duration_seconds: durationSeconds,
         frames,
@@ -99,7 +248,7 @@ export const api = {
   async createSession(payload: SessionCreateRequest): Promise<SessionDetailResponse> {
     const res = await fetch(`${API_BASE}/api/v1/sessions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     return handleResponse<SessionDetailResponse>(res);
@@ -118,7 +267,9 @@ export const api = {
       offset: offset.toString(),
       order,
     });
-    const res = await fetch(`${API_BASE}/api/v1/sessions?${params}`);
+    const res = await fetch(`${API_BASE}/api/v1/sessions?${params}`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<SessionListResponse>(res);
   },
 
@@ -126,7 +277,9 @@ export const api = {
    * Retrieve full session details by ID
    */
   async getSession(sessionId: string): Promise<SessionDetailResponse> {
-    const res = await fetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}`);
+    const res = await fetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<SessionDetailResponse>(res);
   },
 
@@ -136,6 +289,7 @@ export const api = {
   async deleteSession(sessionId: string): Promise<SessionDeleteResponse> {
     const res = await fetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
+      headers: buildAuthHeaders(),
     });
     return handleResponse<SessionDeleteResponse>(res);
   },
@@ -144,17 +298,33 @@ export const api = {
    * Compute aggregate 2D PCA, K-Means clustering, and longitudinal trends
    */
   async getAnalyticsSummary(): Promise<AnalyticsDashboardResponse> {
-    const res = await fetch(`${API_BASE}/api/v1/sessions/analytics/summary`);
+    const res = await fetch(`${API_BASE}/api/v1/sessions/analytics/summary`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<AnalyticsDashboardResponse>(res);
   },
 
   /**
-   * Resolve WebSocket URL for real-time practice streaming
+   * Resolve WebSocket URL from VITE_WS_BASE_URL, VITE_API_BASE_URL, or window.location
    */
   getWebSocketUrl(sessionId?: string): string {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.host;
-    return `${protocol}//${host}/api/v1/ws/practice${sessionId ? `/${encodeURIComponent(sessionId)}` : ""}`;
+    let wsBase = CONFIGURED_WS_BASE;
+    if (!wsBase && API_BASE) {
+      if (API_BASE.startsWith("https://")) {
+        wsBase = `wss://${API_BASE.slice("https://".length)}`;
+      } else if (API_BASE.startsWith("http://")) {
+        wsBase = `ws://${API_BASE.slice("http://".length)}`;
+      }
+    }
+    if (!wsBase && typeof window !== "undefined") {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      wsBase = `${protocol}//${window.location.host}`;
+    }
+
+    const path = `/api/v1/ws/practice${sessionId ? `/${encodeURIComponent(sessionId)}` : ""}`;
+    const token = getStoredAuthToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+    return `${wsBase}${path}${qs}`;
   },
 
   /**
@@ -165,7 +335,7 @@ export const api = {
   ): Promise<CoachingEvaluationResponse> {
     const res = await fetch(`${API_BASE}/api/v1/coaching/evaluate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     return handleResponse<CoachingEvaluationResponse>(res);
@@ -175,7 +345,9 @@ export const api = {
    * Retrieve AI coaching advice directly for an existing saved session
    */
   async getSessionCoaching(sessionId: string): Promise<CoachingEvaluationResponse> {
-    const res = await fetch(`${API_BASE}/api/v1/coaching/sessions/${encodeURIComponent(sessionId)}`);
+    const res = await fetch(`${API_BASE}/api/v1/coaching/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<CoachingEvaluationResponse>(res);
   },
 
@@ -192,7 +364,9 @@ export const api = {
     if (difficulty) params.append("difficulty", difficulty);
     if (search) params.append("search", search);
     const qs = params.toString();
-    const res = await fetch(`${API_BASE}/api/v1/questions${qs ? `?${qs}` : ""}`);
+    const res = await fetch(`${API_BASE}/api/v1/questions${qs ? `?${qs}` : ""}`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<QuestionListResponse>(res);
   },
 
@@ -200,7 +374,9 @@ export const api = {
    * List available question categories and counts
    */
   async listCategories(): Promise<CategorySummary[]> {
-    const res = await fetch(`${API_BASE}/api/v1/questions/categories`);
+    const res = await fetch(`${API_BASE}/api/v1/questions/categories`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<CategorySummary[]>(res);
   },
 
@@ -208,7 +384,9 @@ export const api = {
    * Get single question by ID
    */
   async getQuestion(questionId: string): Promise<InterviewQuestion> {
-    const res = await fetch(`${API_BASE}/api/v1/questions/${encodeURIComponent(questionId)}`);
+    const res = await fetch(`${API_BASE}/api/v1/questions/${encodeURIComponent(questionId)}`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<InterviewQuestion>(res);
   },
 
@@ -216,7 +394,9 @@ export const api = {
    * List pre-configured multi-question mock interview tracks
    */
   async listMockTracks(): Promise<MockTrackListResponse> {
-    const res = await fetch(`${API_BASE}/api/v1/questions/tracks/available`);
+    const res = await fetch(`${API_BASE}/api/v1/questions/tracks/available`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<MockTrackListResponse>(res);
   },
 
@@ -224,7 +404,9 @@ export const api = {
    * Retrieve a specific mock interview track by ID
    */
   async getMockTrack(trackId: string): Promise<MockTrackDefinition> {
-    const res = await fetch(`${API_BASE}/api/v1/questions/tracks/${encodeURIComponent(trackId)}`);
+    const res = await fetch(`${API_BASE}/api/v1/questions/tracks/${encodeURIComponent(trackId)}`, {
+      headers: buildAuthHeaders(),
+    });
     return handleResponse<MockTrackDefinition>(res);
   },
 
@@ -234,7 +416,7 @@ export const api = {
   async createCustomMockTrack(payload: CustomTrackRequest): Promise<MockTrackDefinition> {
     const res = await fetch(`${API_BASE}/api/v1/questions/tracks/custom`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     return handleResponse<MockTrackDefinition>(res);

@@ -365,23 +365,23 @@ export const AnalyticsDashboard: React.FC = () => {
                   <p className="cluster-desc">{cluster.description}</p>
 
                   <div className="cluster-features">
-                    {cluster.centroid_features["words_per_minute"] && (
+                    {cluster.centroid_features["words_per_minute"] !== undefined && (
                       <div className="feature-row">
                         <span>Centroid Pace:</span>
                         <strong>{Math.round(cluster.centroid_features["words_per_minute"])} WPM</strong>
                       </div>
                     )}
-                    {cluster.centroid_features["head_stability_score"] && (
+                    {cluster.centroid_features["head_stability_score"] !== undefined && (
                       <div className="feature-row">
-                        <span>Centroid Stability:</span>
+                        <span>Centroid Stability (Exp.):</span>
                         <strong>
                           {(cluster.centroid_features["head_stability_score"] * 100).toFixed(0)}%
                         </strong>
                       </div>
                     )}
-                    {cluster.centroid_features["hand_gestures_per_minute"] && (
+                    {cluster.centroid_features["hand_gestures_per_minute"] !== undefined && (
                       <div className="feature-row">
-                        <span>Centroid Gestures:</span>
+                        <span>Centroid Gestures (Exp.):</span>
                         <strong>
                           {cluster.centroid_features["hand_gestures_per_minute"].toFixed(1)} / min
                         </strong>

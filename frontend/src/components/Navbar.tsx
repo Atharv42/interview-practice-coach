@@ -1,16 +1,20 @@
 import React from "react";
-import { Mic, Layers, History, TrendingUp, ShieldCheck, Activity } from "lucide-react";
+import { Mic, Layers, History, TrendingUp, ShieldCheck, Activity, Lock } from "lucide-react";
 
 interface NavbarProps {
   activeTab: "studio" | "mock" | "history" | "analytics";
   setActiveTab: (tab: "studio" | "mock" | "history" | "analytics") => void;
   isBackendHealthy: boolean | null;
+  showLockButton?: boolean;
+  onLock?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   setActiveTab,
   isBackendHealthy,
+  showLockButton = false,
+  onLock,
 }) => {
   return (
     <header className="navbar">
@@ -88,6 +92,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                 : "Connecting..."}
             </span>
           </div>
+
+          {showLockButton && onLock && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={onLock}
+              title="Lock staging beta session"
+            >
+              <Lock size={14} />
+              <span>Lock</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

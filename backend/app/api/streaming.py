@@ -1,11 +1,15 @@
 """WebSocket API endpoints for real-time practice audio, visual frames, and live alerts."""
 
 import base64
+import binascii
 import json
 import logging
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, status
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
+from app.api.sessions import get_session_repo
 from app.models.streaming import (
     ClientMessageType,
     ServerMessageType,
@@ -13,6 +17,7 @@ from app.models.streaming import (
 )
 from app.models.visual import VisualFrameSample
 from app.pipeline.streaming_session import StreamingSession
+from app.security import verify_websocket_access
 from app.storage.session_repository import SessionRepository
 
 logger = logging.getLogger(__name__)
@@ -25,15 +30,20 @@ router = APIRouter(prefix="/ws", tags=["Real-Time Streaming"])
 async def practice_streaming_endpoint(
     websocket: WebSocket,
     session_id: str | None = None,
+    repo: SessionRepository = Depends(get_session_repo),
 ) -> None:
     """Handle bidirectional real-time delivery mechanics streaming.
 
     Accepts live audio chunks and geometric visual landmark frames. Emits live
     pacing updates and delivery alerts. Consolidates final report when stream ends.
     """
+    allowed, reason, owner_id = verify_websocket_access(websocket)
+    if not allowed:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=reason)
+        return
+
     await websocket.accept()
 
-    repo = SessionRepository()
     active_session: StreamingSession | None = None
 
     try:
@@ -41,6 +51,7 @@ async def practice_streaming_endpoint(
         active_session = StreamingSession(
             config=StreamStartConfig(session_id=session_id),
             repository=repo,
+            owner_id=owner_id,
         )
 
         # Notify client connection is ready
@@ -57,9 +68,14 @@ async def practice_streaming_endpoint(
             message = await websocket.receive()
 
             if "bytes" in message and message["bytes"]:
-                # Direct binary audio chunk
                 raw_bytes = message["bytes"]
-                alerts = active_session.process_audio_chunk(raw_bytes)
+                try:
+                    alerts = active_session.process_audio_chunk(raw_bytes)
+                except ValueError as exc:
+                    await websocket.send_json(
+                        {"type": ServerMessageType.ERROR, "message": str(exc)}
+                    )
+                    continue
                 for alert in alerts:
                     await websocket.send_json(
                         {"type": ServerMessageType.ALERT, "alert": alert.model_dump()}
@@ -81,15 +97,42 @@ async def practice_streaming_endpoint(
                 )
                 continue
 
+            if not isinstance(data, dict):
+                await websocket.send_json(
+                    {
+                        "type": ServerMessageType.ERROR,
+                        "message": "WebSocket payload must be a JSON object.",
+                    }
+                )
+                continue
+
             msg_type = data.get("type")
 
             # 1. Custom initialization
             if msg_type == ClientMessageType.START:
                 raw_cfg = data.get("config", {})
+                if not isinstance(raw_cfg, dict):
+                    await websocket.send_json(
+                        {"type": ServerMessageType.ERROR, "message": "Invalid stream_start config."}
+                    )
+                    continue
                 if session_id and "session_id" not in raw_cfg:
                     raw_cfg["session_id"] = session_id
-                cfg = StreamStartConfig(**raw_cfg)
-                active_session = StreamingSession(config=cfg, repository=repo)
+                try:
+                    cfg = StreamStartConfig(**raw_cfg)
+                except ValidationError:
+                    await websocket.send_json(
+                        {
+                            "type": ServerMessageType.ERROR,
+                            "message": "Invalid stream_start parameters.",
+                        }
+                    )
+                    continue
+                active_session = StreamingSession(
+                    config=cfg,
+                    repository=repo,
+                    owner_id=owner_id,
+                )
                 await websocket.send_json(
                     {
                         "type": ServerMessageType.READY,
@@ -102,9 +145,24 @@ async def practice_streaming_endpoint(
             elif msg_type == ClientMessageType.AUDIO_CHUNK:
                 b64_data = data.get("data", "")
                 if b64_data:
-                    raw_audio = base64.b64decode(b64_data)
+                    try:
+                        raw_audio = base64.b64decode(b64_data, validate=True)
+                    except (binascii.Error, ValueError):
+                        await websocket.send_json(
+                            {
+                                "type": ServerMessageType.ERROR,
+                                "message": "Invalid base64 audio chunk.",
+                            }
+                        )
+                        continue
                     elapsed = data.get("elapsed_seconds")
-                    alerts = active_session.process_audio_chunk(raw_audio, elapsed)
+                    try:
+                        alerts = active_session.process_audio_chunk(raw_audio, elapsed)
+                    except ValueError as exc:
+                        await websocket.send_json(
+                            {"type": ServerMessageType.ERROR, "message": str(exc)}
+                        )
+                        continue
                     for alert in alerts:
                         await websocket.send_json(
                             {"type": ServerMessageType.ALERT, "alert": alert.model_dump()}
@@ -113,7 +171,16 @@ async def practice_streaming_endpoint(
             # 3. Client-side visual landmark frame
             elif msg_type == ClientMessageType.VISUAL_FRAME:
                 raw_frame = data.get("frame", {})
-                frame = VisualFrameSample(**raw_frame)
+                try:
+                    frame = VisualFrameSample(**raw_frame)
+                except (ValidationError, TypeError):
+                    await websocket.send_json(
+                        {
+                            "type": ServerMessageType.ERROR,
+                            "message": "Invalid visual_frame payload.",
+                        }
+                    )
+                    continue
                 update, alerts = active_session.process_visual_frame(frame)
 
                 # Send running metrics update
@@ -133,7 +200,17 @@ async def practice_streaming_endpoint(
             # 4. Check silence / pause
             elif msg_type == "silence_check":
                 elapsed = data.get("elapsed_seconds", active_session.get_elapsed_seconds())
-                alerts = active_session.process_silence_interval(float(elapsed))
+                try:
+                    elapsed_val = float(elapsed)
+                except (TypeError, ValueError):
+                    await websocket.send_json(
+                        {
+                            "type": ServerMessageType.ERROR,
+                            "message": "Invalid elapsed_seconds value.",
+                        }
+                    )
+                    continue
+                alerts = active_session.process_silence_interval(elapsed_val)
                 for alert in alerts:
                     await websocket.send_json(
                         {"type": ServerMessageType.ALERT, "alert": alert.model_dump()}
@@ -145,7 +222,7 @@ async def practice_streaming_endpoint(
 
             # 6. Stream completion
             elif msg_type == ClientMessageType.STOP:
-                report = active_session.finalize()
+                report = await run_in_threadpool(active_session.finalize, True)
                 await websocket.send_json(
                     {
                         "type": ServerMessageType.FINAL_REPORT,
@@ -163,19 +240,19 @@ async def practice_streaming_endpoint(
                 )
 
     except WebSocketDisconnect:
-        # Graceful disconnect
+        # Graceful disconnect: only persist if actual audio or visual content was captured
         if active_session:
             try:
-                active_session.finalize()
-            except Exception as e:
-                logger.warning("Error finalizing disconnected session: %s", e)
-    except Exception as e:
-        logger.exception("Unexpected error in WebSocket session: %s", e)
+                await run_in_threadpool(active_session.finalize, False)
+            except Exception as exc:
+                logger.warning("Error finalizing disconnected session: %s", exc)
+    except Exception as exc:
+        logger.exception("Unexpected error in WebSocket session: %s", exc)
         try:
             await websocket.send_json(
                 {
                     "type": ServerMessageType.ERROR,
-                    "message": f"Server processing error: {e}",
+                    "message": "Internal server processing error.",
                 }
             )
         except Exception:

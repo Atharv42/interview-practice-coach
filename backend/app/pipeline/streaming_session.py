@@ -4,6 +4,7 @@ import tempfile
 import time
 import uuid
 
+from app.config import load_settings
 from app.models.audio import AudioMetrics
 from app.models.session import SessionCreateRequest
 from app.models.streaming import (
@@ -15,7 +16,16 @@ from app.models.streaming import (
 from app.models.visual import VisualFrameSample, VisualMetrics
 from app.pipeline.audio_features import compute_audio_metrics
 from app.pipeline.audio_transcriber import AudioTranscriber
-from app.pipeline.visual_features import compute_visual_metrics
+from app.pipeline.transcription_provider import (
+    TranscriptionProvider,
+    TranscriptionUnavailableError,
+    resolve_transcription_service,
+)
+from app.pipeline.visual_features import (
+    compute_head_stability,
+    compute_visual_metrics,
+    estimate_frame_gaze,
+)
 from app.storage.session_repository import SessionRepository
 
 logger = logging.getLogger(__name__)
@@ -32,17 +42,26 @@ class StreamingSession:
         self,
         config: StreamStartConfig,
         repository: SessionRepository | None = None,
-        transcriber: AudioTranscriber | None = None,
+        transcriber: TranscriptionProvider | None = None,
+        owner_id: str = "local",
     ) -> None:
         self.config = config
         self.repository = repository
-        self.transcriber = transcriber or AudioTranscriber.get_instance()
+        self.owner_id = owner_id
+        self._explicit_transcriber = transcriber
+        self.transcriber = transcriber
 
         self.session_id = (config.session_id or "").strip() or f"live_{uuid.uuid4().hex[:10]}"
         self.start_wall_time = time.monotonic()
         self.audio_chunks: list[bytes] = []
+        self.total_audio_bytes: int = 0
         self.visual_frames: list[VisualFrameSample] = []
         self.alerts_history: list[DeliveryAlert] = []
+
+        settings = load_settings()
+        self.max_audio_bytes = settings.max_ws_audio_bytes
+        self.max_visual_frames = settings.max_ws_visual_frames
+        self.upload_temp_dir = settings.upload_temp_dir
 
         # Real-time state trackers
         self.last_face_seen_time: float = 0.0
@@ -64,7 +83,14 @@ class StreamingSession:
         if elapsed_seconds is None:
             elapsed_seconds = self.get_elapsed_seconds()
 
+        if self.total_audio_bytes + len(chunk_bytes) > self.max_audio_bytes:
+            raise ValueError(
+                f"Streamed audio exceeds maximum buffer size of "
+                f"{self.max_audio_bytes // (1024 * 1024)} MB."
+            )
+
         self.audio_chunks.append(chunk_bytes)
+        self.total_audio_bytes += len(chunk_bytes)
         alerts: list[DeliveryAlert] = []
 
         # Track speech activity
@@ -104,7 +130,8 @@ class StreamingSession:
         frame: VisualFrameSample,
     ) -> tuple[LiveMetricsUpdate, list[DeliveryAlert]]:
         """Process incoming client-side extracted geometric frame and check delivery posture."""
-        self.visual_frames.append(frame)
+        if len(self.visual_frames) < self.max_visual_frames:
+            self.visual_frames.append(frame)
         elapsed_seconds = frame.timestamp if frame.timestamp > 0 else self.get_elapsed_seconds()
         alerts: list[DeliveryAlert] = []
 
@@ -170,18 +197,24 @@ class StreamingSession:
 
         total_frames = len(self.visual_frames)
         centered_count = 0
-        face_count = 0
+        gaze_eval_count = 0
 
         for f in self.visual_frames:
-            if f.nose_tip is not None:
-                face_count += 1
+            gaze_dir = estimate_frame_gaze(f)
+            if gaze_dir is not None:
+                gaze_eval_count += 1
+                if gaze_dir == "center":
+                    centered_count += 1
+            elif f.nose_tip is not None:
+                gaze_eval_count += 1
                 if 0.42 <= f.nose_tip.x <= 0.58:
                     centered_count += 1
 
         face_detected = (
             (self.visual_frames[-1].nose_tip is not None) if self.visual_frames else True
         )
-        gaze_ratio = (centered_count / total_frames) if total_frames > 0 else 0.85
+        gaze_ratio = (centered_count / gaze_eval_count) if gaze_eval_count > 0 else 0.0
+        stability_score, _ = compute_head_stability(self.visual_frames)
         current_pause = (
             max(0.0, elapsed_seconds - self.active_pause_start)
             if self.active_pause_start is not None
@@ -190,11 +223,11 @@ class StreamingSession:
 
         return LiveMetricsUpdate(
             elapsed_seconds=round(elapsed_seconds, 1),
-            current_wpm_estimate=None,  # updated during interim audio transcription
+            current_wpm_estimate=None,
             recent_filler_count=0,
             current_pause_seconds=round(current_pause, 1),
-            centered_gaze_ratio=round(gaze_ratio, 2) if total_frames > 0 else None,
-            head_stability_score=0.90 if total_frames > 0 else None,
+            centered_gaze_ratio=round(gaze_ratio, 2) if gaze_eval_count > 0 else None,
+            head_stability_score=stability_score if total_frames > 0 else None,
             face_detected=face_detected,
         )
 
@@ -221,7 +254,7 @@ class StreamingSession:
         self.alerts_history.append(alert)
         return alert
 
-    def finalize(self) -> StreamFinalReport:
+    def finalize(self, save_if_empty: bool = True) -> StreamFinalReport:
         """Consolidate stream data, transcribe audio, compute delivery metrics, and persist."""
         total_duration = max(0.5, self.get_elapsed_seconds())
         audio_metrics: AudioMetrics | None = None
@@ -249,17 +282,25 @@ class StreamingSession:
                 else:
                     suffix = ".webm"
 
-                temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+                os.makedirs(self.upload_temp_dir, exist_ok=True)
+                temp_file = tempfile.NamedTemporaryFile(
+                    delete=False,
+                    suffix=suffix,
+                    prefix="ws_upload_",
+                    dir=self.upload_temp_dir,
+                )
                 try:
                     temp_file.write(combined_audio_bytes)
                     temp_file.flush()
                     temp_file.close()
 
                     try:
-                        t_text, _, _, segments, words = self.transcriber.transcribe(
-                            temp_file.name,
-                            language=self.config.language,
-                        )
+                        provider = self.transcriber or resolve_transcription_service()
+                        with AudioTranscriber.get_semaphore():
+                            t_text, _, _, segments, words = provider.transcribe(
+                                temp_file.name,
+                                language=self.config.language,
+                            )
                         transcript = t_text
                         audio_duration = total_duration
                         if segments:
@@ -272,6 +313,8 @@ class StreamingSession:
                             total_audio_duration=audio_duration,
                             pause_threshold_seconds=self.config.pause_threshold_seconds,
                         )
+                    except TranscriptionUnavailableError as exc:
+                        logger.warning("Transcription provider unavailable in stream: %s", exc)
                     except Exception as exc:
                         logger.warning("Transcription failed during stream finalization: %s", exc)
                 finally:
@@ -289,14 +332,22 @@ class StreamingSession:
                 known_duration_seconds=total_duration,
             )
 
-        # 3. Optional persistence to local database
+        # 3. Optional persistence to local database (skip empty zombie disconnects)
+        has_captured_content = (
+            (audio_metrics is not None) or bool(transcript) or (visual_metrics is not None)
+        )
         saved_to_db = False
-        if self.config.save_to_database and self.repository is not None:
+        if (
+            self.config.save_to_database
+            and self.repository is not None
+            and (save_if_empty or has_captured_content)
+        ):
             try:
                 self.repository.create_session(
                     SessionCreateRequest(
                         session_id=self.session_id,
                         title=self.config.title or "Real-Time Practice Session",
+                        notes=self.config.notes,
                         language=self.config.language,
                         duration_seconds=total_duration,
                         transcript=transcript,
@@ -304,7 +355,8 @@ class StreamingSession:
                         audio_segments=segments,
                         audio_words=words,
                         visual_metrics=visual_metrics,
-                    )
+                    ),
+                    owner_id=self.owner_id,
                 )
                 saved_to_db = True
             except Exception as exc:

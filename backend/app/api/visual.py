@@ -89,6 +89,8 @@ def get_visual_capabilities() -> dict[str, Any]:
     return {
         "privacy_model": "client_side_processing",
         "raw_video_retention": "none",
+        "beta_status": "experimental_geometric_proxies",
+        "client_landmark_extraction_bundled": False,
         "supported_features": [
             "approximate_gaze_direction",
             "head_centroid_stability",

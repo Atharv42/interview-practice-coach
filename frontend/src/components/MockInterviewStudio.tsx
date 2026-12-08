@@ -16,9 +16,11 @@ import {
   AlertCircle,
   VideoOff,
   ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 import { api } from "../services/api";
 import { AudioMeter } from "./AudioMeter";
+import { requestPracticeMediaStream } from "../utils/media";
 import {
   MockQuestionResult,
   MockTrackDefinition,
@@ -45,6 +47,7 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
 
   // Media & Recording states
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null);
+  const [isInitializingMedia, setIsInitializingMedia] = useState(false);
   const [hasCamera, setHasCamera] = useState(true);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [statusMessage, setStatusMessage] = useState("");
@@ -97,30 +100,20 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
     };
   }, [cleanupMedia]);
 
-  // Request camera and microphone for active track
+  // Request camera and microphone for active track with HTTPS guard
   const initializeMedia = async () => {
-    try {
-      setErrorMessage(null);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
-      });
-      setMediaStream(stream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
-    } catch {
-      try {
-        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        setMediaStream(audioStream);
-        setHasCamera(false);
-      } catch (err: unknown) {
-        setHasCamera(false);
-        setErrorMessage(
-          `Microphone access needed: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
+    setIsInitializingMedia(true);
+    setErrorMessage(null);
+    const result = await requestPracticeMediaStream();
+    setMediaStream(result.stream);
+    setHasCamera(result.hasCamera);
+    if (result.error) {
+      setErrorMessage(result.error);
     }
+    if (videoRef.current && result.stream && result.hasCamera) {
+      videoRef.current.srcObject = result.stream;
+    }
+    setIsInitializingMedia(false);
   };
 
   useEffect(() => {
@@ -167,6 +160,11 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
 
       recorder.onstop = async () => {
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (audioBlob.size < 500) {
+          setErrorMessage("Recording was too short or silent. Please record your answer again.");
+          setInterviewStage("question_ready");
+          return;
+        }
         await processAnswer(audioBlob);
       };
 
@@ -193,7 +191,7 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
     setInterviewStage("processing");
   };
 
-  // Process and persist answer
+  // Process and persist answer (no synthetic visual frames)
   const processAnswer = async (audioBlob: Blob) => {
     if (!selectedTrack) return;
     const currentQ = selectedTrack.questions[currentQIndex];
@@ -201,42 +199,18 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
     try {
       setStatusMessage("Transcribing speech and extracting acoustic mechanics...");
       const audioAnalysis = await api.analyzeAudio(audioBlob, "mock_answer.webm", 0.5, "en");
-
-      setStatusMessage("Synthesizing facial and posture landmarks...");
-      const duration = audioAnalysis.metrics.total_duration_seconds || recordingSeconds || 30.0;
-      const sampleCount = Math.max(10, Math.min(250, Math.round(duration * 10)));
-      const syntheticFrames = [];
-
-      for (let i = 0; i < sampleCount; i++) {
-        const t = (i / sampleCount) * duration;
-        const jitter = Math.sin(i * 0.25) * 0.015;
-        syntheticFrames.push({
-          timestamp: t,
-          nose_tip: { x: 0.5 + jitter, y: 0.45 + jitter * 0.5, z: 0.0 },
-          left_eye_inner: { x: 0.46 + jitter, y: 0.42 },
-          left_eye_outer: { x: 0.42 + jitter, y: 0.42 },
-          left_iris: { x: 0.44 + jitter * 0.8, y: 0.42 },
-          right_eye_inner: { x: 0.54 + jitter, y: 0.42 },
-          right_eye_outer: { x: 0.58 + jitter, y: 0.42 },
-          right_iris: { x: 0.56 + jitter * 0.8, y: 0.42 },
-          left_wrist: { x: 0.35 + Math.sin(i * 0.5) * 0.05, y: 0.85 },
-          right_wrist: { x: 0.65 - Math.sin(i * 0.5) * 0.05, y: 0.85 },
-        });
-      }
-
-      const visualAnalysis = await api.analyzeVisual(syntheticFrames, duration);
+      const duration = audioAnalysis.metrics.total_duration_seconds || recordingSeconds || 0;
 
       setStatusMessage("Saving response to interview practice database...");
       const savedSession = await api.createSession({
         title: `[${selectedTrack.track_name} - Q${currentQIndex + 1}] ${currentQ.title}`,
         notes: `Mock Track Question ${currentQIndex + 1} of ${selectedTrack.question_count} (${currentQ.category_label})`,
-        language: "en",
+        language: audioAnalysis.language || "en",
         duration_seconds: duration,
         transcript: audioAnalysis.transcript,
         audio_metrics: audioAnalysis.metrics,
         audio_segments: audioAnalysis.segments,
         audio_words: audioAnalysis.words,
-        visual_metrics: visualAnalysis.metrics,
       });
 
       const resultItem: MockQuestionResult = {
@@ -282,28 +256,37 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
     return `${m}:${s.toString().padStart(2, "0")}`;
   };
 
-  // Compute aggregate stats across completed questions
+  // Compute aggregate stats across completed questions (only averaging captured modalities)
   const computeAggregates = () => {
     if (completedResults.length === 0) {
-      return { avgWpm: 0, avgFillers: 0, avgGaze: 0, totalDuration: 0 };
+      return { avgWpm: 0, avgFillers: "0.0", avgGaze: null as number | null, totalDuration: 0 };
     }
     let totalWpm = 0;
+    let wpmCount = 0;
     let totalFillers = 0;
+    let fillerCount = 0;
     let totalGaze = 0;
+    let gazeCount = 0;
     let totalDuration = 0;
 
     completedResults.forEach((r) => {
-      totalWpm += r.session.audio_metrics?.words_per_minute || 0;
-      totalFillers += (r.session.audio_metrics?.filler_words_ratio || 0) * 100;
-      totalGaze += (r.session.visual_metrics?.centered_gaze_ratio || 0) * 100;
+      if (r.session.audio_metrics) {
+        totalWpm += r.session.audio_metrics.words_per_minute;
+        wpmCount += 1;
+        totalFillers += r.session.audio_metrics.filler_words_ratio * 100;
+        fillerCount += 1;
+      }
+      if (r.session.visual_metrics) {
+        totalGaze += r.session.visual_metrics.centered_gaze_ratio * 100;
+        gazeCount += 1;
+      }
       totalDuration += r.session.duration_seconds || 0;
     });
 
-    const count = completedResults.length;
     return {
-      avgWpm: Math.round(totalWpm / count),
-      avgFillers: (totalFillers / count).toFixed(1),
-      avgGaze: Math.round(totalGaze / count),
+      avgWpm: wpmCount > 0 ? Math.round(totalWpm / wpmCount) : 0,
+      avgFillers: fillerCount > 0 ? (totalFillers / fillerCount).toFixed(1) : "0.0",
+      avgGaze: gazeCount > 0 ? Math.round(totalGaze / gazeCount) : null,
       totalDuration: Math.round(totalDuration),
     };
   };
@@ -441,8 +424,10 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
             <div className="aggregate-pill">
               <Eye size={20} className="text-emerald-600" />
               <div>
-                <div className="aggregate-label">Camera Centering</div>
-                <div className="aggregate-value">{aggregates.avgGaze}%</div>
+                <div className="aggregate-label">Camera Centering (Exp.)</div>
+                <div className="aggregate-value">
+                  {aggregates.avgGaze !== null ? `${aggregates.avgGaze}%` : "Disabled (Beta)"}
+                </div>
               </div>
             </div>
 
@@ -501,7 +486,8 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
                       <strong>Fillers:</strong> {audio ? `${audio.filler_words_count} words` : "N/A"}
                     </span>
                     <span className="strip-metric">
-                      <strong>Eye Contact:</strong> {visual ? `${Math.round(visual.centered_gaze_ratio * 100)}%` : "N/A"}
+                      <strong>Eye Contact:</strong>{" "}
+                      {visual ? `${Math.round(visual.centered_gaze_ratio * 100)}% (Exp.)` : "Not captured"}
                     </span>
                   </div>
 
@@ -624,10 +610,25 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
                   type="button"
                   className="btn-primary btn-lg w-full"
                   onClick={handleStartRecording}
+                  disabled={isInitializingMedia || !mediaStream}
                 >
                   <Play size={20} />
-                  <span>Start Answering Question {currentQIndex + 1}</span>
+                  <span>
+                    {isInitializingMedia
+                      ? "Initializing Microphone & Camera..."
+                      : `Start Answering Question ${currentQIndex + 1}`}
+                  </span>
                 </button>
+                {!mediaStream && !isInitializingMedia && (
+                  <button
+                    type="button"
+                    className="btn-secondary w-full"
+                    onClick={initializeMedia}
+                  >
+                    <RefreshCw size={16} />
+                    <span>Retry Camera &amp; Mic Access</span>
+                  </button>
+                )}
               </div>
             )}
 

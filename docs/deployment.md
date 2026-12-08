@@ -1,156 +1,100 @@
-# Deployment Guide — Interview Practice Coach
+# Free-Tier Deployment Guide — Cloudflare Pages + Render Free + Neon PostgreSQL
 
-This guide details how to build, configure, containerize, and deploy the **Interview Practice Coach** in production and local multi-service container environments.
+This guide details the **₹0/month** staging/beta deployment architecture for **Interview Practice Coach**.
 
 ---
 
-## 1. System Architecture Overview
+## 1. Free-Tier Architecture Overview
 
 ```
-                                +---------------------------+
-                                |      Candidate Client     |
-                                |  (Browser: React 18 + TS) |
-                                +-------------+-------------+
-                                              |
-                     HTTP / REST              |              WebSocket
-                  (JSON & Audio Chunks)       |        (Landmarks & Audio)
-                                              |
-                                              v
-+-----------------------------------------------------------------------------------------+
-|                                Reverse Proxy / Nginx (Port 80)                          |
-|  - SPA Static Routing (index.html fallback)                                             |
-|  - Gzip Asset Compression                                                               |
-|  - Reverse Proxy /api/ -> backend:8000                                                   |
-|  - WebSocket Upgrade /api/v1/ws/ -> backend:8000                                        |
-+---------------------------------------------+-------------------------------------------+
-                                              |
-                                              v
-+-----------------------------------------------------------------------------------------+
-|                             Backend Container (Port 8000)                               |
-|  - FastAPI (Python 3.11-slim)                                                           |
-|  - Non-privileged execution (`appuser:1000`)                                            |
-|  - faster-whisper (CPU / int8 quantized)                                                |
-|  - SQLite (WAL mode, persistent volume `/app/data/practice_coach.db`)                   |
-|  - Model Cache (persistent volume `/app/models_cache`)                                  |
-+-----------------------------------------------------------------------------------------+
++------------------------------------+        HTTPS / WSS        +------------------------------------+
+|       Cloudflare Pages (₹0)        | ------------------------> |         Render Free (₹0)           |
+|  Vite + React SPA                  |                           |  FastAPI + Uvicorn (--workers 1)   |
+|  - VITE_API_BASE_URL               |                           |  - 512 MB RAM, 0.1-0.5 shared vCPU |
+|  - VITE_WS_BASE_URL                |                           |  - Ephemeral disk (/tmp uploads)   |
+|  - _redirects SPA + _headers       |                           |  - Local tiny Whisper or Groq API  |
++------------------------------------+                           +-----------------+------------------+
+                                                                                   |
+                                                                    PostgreSQL SSL | (psycopg_pool)
+                                                                                   v
+                                                                 +------------------------------------+
+                                                                 |     Neon PostgreSQL Free (₹0)      |
+                                                                 |  - Persistent sessions & users     |
+                                                                 |  - Scale-to-zero + pre-ping pool   |
+                                                                 +------------------------------------+
 ```
 
 ---
 
-## 2. Environment Variables
+## 2. Measured Resource Profile (Render Free 512 MB Limit)
 
-### Backend Configuration
+Measured locally on Python 3.13 (`backend/.venv`):
+- **Base Python process**: `14.0 MB` RSS
+- **FastAPI + Scikit-learn + NumPy + Pandas imported**: `165.9 MB` RSS
+- **After loading `faster-whisper` (`tiny`, `int8`)**: `264.6 MB` RSS (`352.0 MB` peak RSS)
+- **During/after transcription (1s WAV)**: `285.8 MB` RSS (`352.0 MB` peak RSS)
 
-| Variable | Default | Description |
-|---|---|---|
-| `HOST` | `0.0.0.0` | IP address to bind server |
-| `PORT` | `8000` | Port to expose |
-| `ALLOWED_ORIGINS` | `http://localhost:5173,http://localhost:3000` | Comma-separated CORS origins |
-| `PRACTICE_COACH_DB_PATH` | `practice_coach.db` | Path to SQLite database file |
-| `WHISPER_MODEL_SIZE` | `tiny` | faster-whisper model variant (`tiny`, `base`, `small`, `medium`) |
-| `WHISPER_DEVICE` | `cpu` | Inference device (`cpu` or `cuda`) |
-| `WHISPER_COMPUTE_TYPE` | `int8` | Model precision (`int8`, `float16`, `float32`) |
-| `HF_HOME` | `~/.cache/huggingface` | Hugging Face / faster-whisper cache directory |
-
-### Frontend Configuration
-
-| Variable | Default | Description |
-|---|---|---|
-| `VITE_API_BASE_URL` | `http://localhost:8000` | REST API target. Leave empty in Docker reverse proxy. |
-| `VITE_WS_URL` | `ws://localhost:8000` | WebSocket endpoint base. |
+**Implications for Render Free (512 MB RAM):**
+- `tiny` (`int8`, `WHISPER_CPU_THREADS=1`, `MAX_CONCURRENT_TRANSCRIPTIONS=1`, `MALLOC_ARENA_MAX=2`) runs close to the ceiling (~352 MB peak). Longer audio or concurrent requests risk OOM.
+- `LOW_MEMORY_MODE=true` blocks local Whisper models larger than `base`/`base.en` (`small`/`medium`/`large*` exceed 512 MB).
+- For fastest latency and near-zero RAM spikes on Render Free, configure an optional free-tier external transcription key (e.g., Groq Whisper `TRANSCRIPTION_API_KEY` + `TRANSCRIPTION_PROVIDER=auto` and optionally `ENABLE_LOCAL_WHISPER=false`).
 
 ---
 
-## 3. Local Multi-Service Development (Docker Compose)
+## 3. Neon PostgreSQL Setup & Data Migration
 
-Docker Compose provisions both services with unified networking and persistent volumes:
-
-### Start All Services
-```bash
-docker compose up --build
-```
-
-- **Frontend App**: [http://localhost:80](http://localhost:80)
-- **Backend API & Swagger Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **Backend Health Check**: [http://localhost:8000/health](http://localhost:8000/health)
-
-### Persistent Volumes
-- `interview_coach_db_data`: Houses `practice_coach.db` and SQLite WAL files across container restarts.
-- `interview_coach_model_cache`: Persists downloaded `faster-whisper` model weights across runs.
-
-### Stop Services
-```bash
-docker compose down
-```
+1. Create a free project on [Neon](https://neon.tech).
+2. Copy the pooled or direct PostgreSQL connection string:
+   `postgresql://USER:PASSWORD@ep-xxxx.REGION.aws.neon.tech/neondb?sslmode=require`
+3. Tables (`users`, `sessions`, `audio_metrics`, `visual_metrics`, `session_feature_vectors`, `schema_migrations`) initialize automatically at FastAPI startup (and lazily retry on first request if Neon was sleeping).
+4. **Migrate Existing Local SQLite Data to Neon** (idempotent `ON CONFLICT DO NOTHING`):
+   ```bash
+   cd backend
+   python -m scripts.migrate_sqlite_to_postgres \
+     --sqlite-path ./practice_coach.db \
+     --postgres-url "postgresql://USER:PASSWORD@ep-xxxx.neon.tech/neondb?sslmode=require"
+   ```
+   Use `--dry-run` first to verify row counts before writing.
 
 ---
 
-## 4. Production Container Deployment
+## 4. Render Free Backend Setup
 
-### A. Backend Container
-
-The backend container is based on `python:3.11-slim`, installs `ffmpeg` and `curl`, runs as non-root user `appuser`, and includes an active Docker health check.
-
-#### Build Image
-```bash
-cd backend
-docker build -t interview-coach-backend:latest .
-```
-
-#### Run Container
-```bash
-docker run -d \
-  --name coach-backend \
-  -p 8000:8000 \
-  -v coach-data:/app/data \
-  -v coach-models:/app/models_cache \
-  -e ALLOWED_ORIGINS="https://yourdomain.com" \
-  -e WHISPER_MODEL_SIZE="tiny" \
-  interview-coach-backend:latest
-```
-
-### B. Frontend Container
-
-The frontend container uses a multi-stage build: compiles Vite + TypeScript with Node 20, then serves static assets via Nginx 1.25 Alpine with reverse-proxy support.
-
-#### Build Image
-```bash
-cd frontend
-docker build -t interview-coach-frontend:latest .
-```
-
-#### Run Container
-```bash
-docker run -d \
-  --name coach-frontend \
-  -p 80:80 \
-  interview-coach-frontend:latest
-```
+1. Create a **New Web Service** on Render linked to your GitHub repo (or deploy via [render.yaml](file:///c:/Users/user/Desktop/interview-practice-coach/render.yaml)):
+   - **Root Directory**: `backend`
+   - **Build Command**: `pip install -r requirements.txt`
+   - **Start Command**: `python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
+   - **Health Check Path**: `/health/ready`
+2. Configure **Environment Variables** in Render (secrets only on backend):
+   - `ENVIRONMENT=staging`
+   - `DATABASE_URL=<neon-postgresql-url>`
+   - `ALLOWED_ORIGINS=https://<your-project>.pages.dev`
+   - `AUTH_SECRET=<openssl rand -hex 24>`
+   - `BETA_ACCESS_TOKEN=<invite-passcode>`
+   - `ALLOW_UNAUTHENTICATED_ACCESS=false`
+   - `ALLOW_OPEN_REGISTRATION=false` (requires `BETA_ACCESS_TOKEN` as invite code to create accounts)
+   - `LOW_MEMORY_MODE=true`, `WHISPER_MODEL_SIZE=tiny`, `WHISPER_CPU_THREADS=1`, `MAX_CONCURRENT_TRANSCRIPTIONS=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`
+   - Optional external free APIs: `TRANSCRIPTION_API_KEY`, `AI_COACHING_API_KEY`
 
 ---
 
-## 5. Cloud Platform Deployment Recipes
+## 5. Cloudflare Pages Frontend Setup
 
-### 1. Render / Railway / Fly.io
-
-- **Backend**:
-  - Build command: `pip install -r backend/requirements.txt`
-  - Start command: `python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-  - Mount persistent disk at `/app/data` to preserve the SQLite database.
-  - Set `WHISPER_MODEL_SIZE=tiny` for free/starter CPU tiers.
-
-- **Frontend**:
-  - Build command: `npm install && npm run build`
-  - Publish directory: `frontend/dist`
-  - Set `VITE_API_BASE_URL` and `VITE_WS_URL` to point to backend URL.
+1. Create a **Pages** project on Cloudflare connected to your GitHub repository:
+   - **Root directory / Build path**: `frontend`
+   - **Build command**: `npm ci && npm run build`
+   - **Build output directory**: `dist`
+2. Set **Environment Variables** (public values only — **no secrets**):
+   - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
+   - `VITE_WS_BASE_URL=wss://<your-render-service>.onrender.com`
+3. [frontend/public/_redirects](file:///c:/Users/user/Desktop/interview-practice-coach/frontend/public/_redirects) provides SPA routing fallback, and [frontend/public/_headers](file:///c:/Users/user/Desktop/interview-practice-coach/frontend/public/_headers) configures security headers and `Permissions-Policy: camera=(self), microphone=(self)`.
 
 ---
 
-## 6. Operational & Security Checklist
+## 6. Known Free-Tier & Beta Limitations
 
-- [x] **Zero Raw Media Retention**: No raw video or audio is stored on disk or in the database.
-- [x] **Temporary File Cleanup**: Uploaded audio is written to temporary files and cleaned up immediately in `finally` blocks.
-- [x] **File Size Limits**: Enforced 50 MB upload limit on audio endpoints.
-- [x] **Non-Root Execution**: Docker containers run under dedicated unprivileged users (`appuser`).
-- [x] **Health Check Endpoints**: Dedicated `GET /health` responding with 200 OK and version info.
-- [x] **Graceful Fallbacks**: Audio pipeline handles empty or malformed files; analytics pipeline includes sample size fallbacks.
+1. **Render Cold Starts**: Render Free sleeps after 15 minutes of no traffic; first request after idle takes ~30–50 seconds.
+2. **Neon Compute Wake-Up**: Neon Free auto-suspends after ~5 minutes of inactivity; the pool uses pre-ping (`check_connection`) and returns `503` cleanly if temporarily unreachable.
+3. **Ephemeral Render Disk**: Audio files are stored strictly in transient temp files (`/tmp`) and unlinked immediately after metric extraction; raw audio/video is never retained.
+4. **Closed Beta Auth Scope**: Accounts use PBKDF2 passwords + signed HMAC tokens (`owner_id` isolation across sessions/analytics/WS). Email verification and password reset are not implemented yet — intended for closed beta, not open public multi-tenant launch.
+5. **Disabled Client Webcam Landmarks & Heuristic Coaching**: Synthetic visual landmarks were removed; coaching falls back to deterministic STAR rules when no external AI key is set.
