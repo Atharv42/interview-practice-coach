@@ -35,6 +35,7 @@ class StreamStartConfig(BaseModel):
 
     session_id: str | None = Field(None, description="Optional custom session identifier")
     title: str | None = Field(None, description="Optional interview question or topic")
+    notes: str | None = Field(None, description="Optional candidate practice notes")
     language: str = Field(default="en", description="Speech language code")
     pause_threshold_seconds: float = Field(
         default=0.5, ge=0.1, le=5.0, description="Pause detection duration threshold"

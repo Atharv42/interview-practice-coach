@@ -38,6 +38,7 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
 }) => {
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [coaching, setCoaching] = useState<CoachingEvaluationResponse | null>(null);
   const [isLoadingCoaching, setIsLoadingCoaching] = useState(false);
@@ -73,11 +74,12 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
 
   const handleDelete = async () => {
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       await api.deleteSession(session.session_id);
       onSessionDeleted(session.session_id);
     } catch (err: unknown) {
-      alert(`Failed to delete session: ${err instanceof Error ? err.message : String(err)}`);
+      setDeleteError(`Failed to delete session: ${err instanceof Error ? err.message : String(err)}`);
       setIsDeleting(false);
       setShowDeleteConfirm(false);
     }
@@ -120,6 +122,13 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
           <span>Delete Session</span>
         </button>
       </div>
+
+      {deleteError && (
+        <div className="alert-error">
+          <AlertCircle size={18} />
+          <div>{deleteError}</div>
+        </div>
+      )}
 
       {/* Header Banner */}
       <div className="card detail-header-card">
@@ -230,11 +239,11 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
           </div>
         )}
 
-        {/* Metric 4: Centered Gaze */}
+        {/* Metric 4: Centered Gaze (Experimental) */}
         {visual && (
           <div className="card metric-card">
             <div className="metric-header">
-              <span className="metric-title">Centered Camera Gaze</span>
+              <span className="metric-title">Centered Camera Gaze (Experimental)</span>
               <Eye size={20} className="icon-primary" />
             </div>
             <div className="metric-value-row">
@@ -246,20 +255,20 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
                 visual.centered_gaze_ratio >= 0.70 ? "badge-green" : "badge-amber"
               }`}
             >
-              {visual.centered_gaze_ratio >= 0.70 ? "Good Camera Contact" : "Intermittent Gaze Focus"}
+              {visual.centered_gaze_ratio >= 0.70 ? "Experimental Proxy: Centered" : "Experimental Proxy: Intermittent"}
             </div>
             <p className="metric-description">
               Face detected in <strong>{Math.round(visual.face_detected_ratio * 100)}%</strong> of frames.
-              Approximate geometric line-of-sight estimate.
+              Experimental 2D geometric proxy only — not clinical eye-tracking.
             </p>
           </div>
         )}
 
-        {/* Metric 5: Head Stability */}
+        {/* Metric 5: Head Stability (Experimental) */}
         {visual && (
           <div className="card metric-card">
             <div className="metric-header">
-              <span className="metric-title">Head Posture Stability</span>
+              <span className="metric-title">Head Posture Stability (Experimental)</span>
               <Smile size={20} className="icon-primary" />
             </div>
             <div className="metric-value-row">
@@ -271,20 +280,20 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
                 visual.head_stability_score >= 0.80 ? "badge-green" : "badge-blue"
               }`}
             >
-              {visual.head_stability_score >= 0.80 ? "Composed & Steady" : "Dynamic Posture"}
+              {visual.head_stability_score >= 0.80 ? "Experimental Proxy: Steady" : "Experimental Proxy: Dynamic"}
             </div>
             <p className="metric-description">
               Centroid variance: <strong>{visual.head_movement_variance.toFixed(4)}</strong>.
-              Measures camera-framing steadiness.
+              Experimental framing proxy only.
             </p>
           </div>
         )}
 
-        {/* Metric 6: Hand Gestures */}
+        {/* Metric 6: Hand Gestures (Experimental) */}
         {visual && (
           <div className="card metric-card">
             <div className="metric-header">
-              <span className="metric-title">Hand Gesture Activity</span>
+              <span className="metric-title">Hand Gesture Activity (Experimental)</span>
               <Move size={20} className="icon-primary" />
             </div>
             <div className="metric-value-row">
@@ -295,7 +304,21 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
               Hands in frame: {Math.round(visual.hands_visible_ratio * 100)}%
             </div>
             <p className="metric-description">
-              Detects purposeful hand movement and framing visibility for desktop interviews.
+              Experimental wrist displacement estimate for desktop interviews.
+            </p>
+          </div>
+        )}
+
+        {audio && !visual && (
+          <div className="card metric-card">
+            <div className="metric-header">
+              <span className="metric-title">Visual Delivery Metrics (Beta)</span>
+              <Eye size={20} className="text-muted" />
+            </div>
+            <div className="metric-badge badge-subtle">Not Captured in Beta</div>
+            <p className="metric-description">
+              Client-side webcam landmark extraction is disabled in this staging beta build so
+              synthetic visual measurements are never fabricated.
             </p>
           </div>
         )}
@@ -311,14 +334,14 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
         )}
       </div>
 
-      {/* AI Coaching & STAR Evaluation Section */}
+      {/* Coaching & STAR Heuristic Section */}
       <div className="card coaching-card">
         <div className="coaching-header-top">
           <div className="coaching-header-title">
             <Sparkles className="icon-primary" size={24} />
             <div>
-              <h2>AI Practice Coach &amp; STAR Evaluation</h2>
-              <p>Automated behavioral response structuring and objective delivery feedback</p>
+              <h2>Practice Coach &amp; STAR Heuristics (Beta)</h2>
+              <p>Rule-based structural heuristics and objective delivery feedback — not verified AI grading</p>
             </div>
           </div>
           <button
@@ -479,14 +502,14 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
               </div>
             </div>
 
-            {/* Polished Executive Excerpt */}
+            {/* Filler-Cleaned Opening Excerpt */}
             {coaching.sample_polished_excerpt && (
               <div className="polished-excerpt-box">
                 <div className="polished-header">
                   <Sparkles size={16} />
-                  <span>Executive Rephrase Demonstration</span>
+                  <span>Filler-Cleaned Opening Excerpt (Rule-Based)</span>
                 </div>
-                <div className="polished-quote">"{coaching.sample_polished_excerpt}"</div>
+                <div className="polished-quote">&ldquo;{coaching.sample_polished_excerpt}&rdquo;</div>
               </div>
             )}
 

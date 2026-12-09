@@ -10,6 +10,7 @@ from app.pipeline.analytics import (
     compute_pca_and_clustering,
     extract_session_feature_vector,
 )
+from app.security import get_current_owner
 from app.storage.session_repository import SessionRepository
 
 router = APIRouter(prefix="/analytics", tags=["Analytics Pipeline"])
@@ -33,9 +34,10 @@ def get_session_repo() -> SessionRepository:
 )
 def get_persisted_sessions_analytics(
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> AnalyticsDashboardResponse:
     """Compute longitudinal delivery trends and PCA archetype clustering from database."""
-    return repo.compute_analytics_summary()
+    return repo.compute_analytics_summary(owner_id=owner_id)
 
 
 @router.post(

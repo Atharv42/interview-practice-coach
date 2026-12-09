@@ -8,6 +8,7 @@ from app.models.coaching import (
     CoachingEvaluationResponse,
 )
 from app.pipeline.coaching_engine import evaluate_coaching
+from app.security import get_current_owner
 from app.storage.session_repository import SessionRepository
 
 router = APIRouter(prefix="/coaching", tags=["AI Coaching Engine"])
@@ -27,6 +28,7 @@ router = APIRouter(prefix="/coaching", tags=["AI Coaching Engine"])
 def evaluate_interview_response(
     payload: CoachingEvaluationRequest,
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> CoachingEvaluationResponse:
     """Generate structured STAR and delivery coaching feedback."""
     transcript = payload.transcript
@@ -34,9 +36,9 @@ def evaluate_interview_response(
     visual_metrics = payload.visual_metrics
     question_prompt = payload.question_prompt
 
-    # If session_id is supplied, pull session data from storage as baseline
+    # If session_id is supplied, pull session data from storage scoped to owner_id
     if payload.session_id:
-        session = repo.get_session(payload.session_id)
+        session = repo.get_session(payload.session_id, owner_id=owner_id)
         if not session and not transcript:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -74,9 +76,10 @@ def evaluate_interview_response(
 def get_session_coaching(
     session_id: str,
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> CoachingEvaluationResponse:
     """Retrieve structured STAR and delivery evaluation for an existing session."""
-    session = repo.get_session(session_id)
+    session = repo.get_session(session_id, owner_id=owner_id)
     if not session:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

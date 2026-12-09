@@ -42,7 +42,11 @@ class SessionRepository:
     def __init__(self, db: Database | None = None) -> None:
         self.db = db or get_database()
 
-    def create_session(self, request: SessionCreateRequest) -> SessionDetailResponse:
+    def create_session(
+        self,
+        request: SessionCreateRequest,
+        owner_id: str = "local",
+    ) -> SessionDetailResponse:
         """Create and persist a new practice session and its extracted metrics.
 
         Calculates a consolidated multimodal feature vector and stores all metrics
@@ -129,15 +133,16 @@ class SessionRepository:
             if existing:
                 raise SessionAlreadyExistsError(f"Session with ID '{session_id}' already exists.")
 
-            # Insert metadata
+            # Insert metadata scoped to owner_id
             conn.execute(
                 """
                 INSERT INTO sessions (
-                    session_id, title, notes, created_at, duration_seconds, language
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    session_id, owner_id, title, notes, created_at, duration_seconds, language
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
+                    owner_id,
                     request.title,
                     request.notes,
                     created_at,
@@ -294,12 +299,12 @@ class SessionRepository:
             feature_vector=feature_vector,
         )
 
-    def get_session(self, session_id: str) -> SessionDetailResponse | None:
-        """Retrieve detailed session metrics by unique identifier."""
+    def get_session(self, session_id: str, owner_id: str = "local") -> SessionDetailResponse | None:
+        """Retrieve detailed session metrics by unique identifier scoped to owner_id."""
         with self.db.connection() as conn:
             sess_row = conn.execute(
-                "SELECT * FROM sessions WHERE session_id = ?",
-                (session_id,),
+                "SELECT * FROM sessions WHERE session_id = ? AND owner_id = ?",
+                (session_id, owner_id),
             ).fetchone()
             if not sess_row:
                 return None
@@ -432,12 +437,16 @@ class SessionRepository:
         limit: int = 50,
         offset: int = 0,
         order: str = "desc",
+        owner_id: str = "local",
     ) -> tuple[list[SessionSummary], int]:
-        """List historical practice sessions with summaries, ordering, and pagination."""
+        """List historical practice sessions scoped to owner_id with ordering and pagination."""
         safe_order = "ASC" if order.lower() == "asc" else "DESC"
 
         with self.db.connection() as conn:
-            total_count_row = conn.execute("SELECT COUNT(*) AS total FROM sessions").fetchone()
+            total_count_row = conn.execute(
+                "SELECT COUNT(*) AS total FROM sessions WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
             total_count = total_count_row["total"] if total_count_row else 0
 
             query = f"""
@@ -469,10 +478,11 @@ class SessionRepository:
                 FROM sessions s
                 LEFT JOIN audio_metrics a ON s.session_id = a.session_id
                 LEFT JOIN visual_metrics v ON s.session_id = v.session_id
+                WHERE s.owner_id = ?
                 ORDER BY s.created_at {safe_order}, s.session_id {safe_order}
                 LIMIT ? OFFSET ?
             """
-            rows = conn.execute(query, (limit, offset)).fetchall()
+            rows = conn.execute(query, (owner_id, limit, offset)).fetchall()
 
             summaries: list[SessionSummary] = []
             for row in rows:
@@ -507,21 +517,21 @@ class SessionRepository:
 
             return summaries, total_count
 
-    def delete_session(self, session_id: str) -> bool:
-        """Permanently delete a session and all its associated metrics.
-
-        Foreign keys automatically cascade deletion across audio, visual,
-        and feature vector tables. Returns True if deleted, False if not found.
-        """
+    def delete_session(self, session_id: str, owner_id: str = "local") -> bool:
+        """Permanently delete a session owned by owner_id and all its associated metrics."""
         with self.db.connection() as conn:
             cursor = conn.execute(
-                "DELETE FROM sessions WHERE session_id = ?",
-                (session_id,),
+                "DELETE FROM sessions WHERE session_id = ? AND owner_id = ?",
+                (session_id, owner_id),
             )
             return cursor.rowcount > 0
 
-    def get_all_feature_vectors(self, order: str = "asc") -> list[SessionFeatureVector]:
-        """Fetch chronological session feature vectors for analytics processing."""
+    def get_all_feature_vectors(
+        self,
+        order: str = "asc",
+        owner_id: str = "local",
+    ) -> list[SessionFeatureVector]:
+        """Fetch chronological session feature vectors scoped to owner_id."""
         safe_order = "DESC" if order.lower() == "desc" else "ASC"
         with self.db.connection() as conn:
             query = f"""
@@ -540,9 +550,10 @@ class SessionRepository:
                     fv.hand_gestures_per_minute
                 FROM sessions s
                 JOIN session_feature_vectors fv ON s.session_id = fv.session_id
+                WHERE s.owner_id = ? AND (fv.has_audio = 1 OR fv.has_visual = 1)
                 ORDER BY s.created_at {safe_order}, s.session_id {safe_order}
             """
-            rows = conn.execute(query).fetchall()
+            rows = conn.execute(query, (owner_id,)).fetchall()
 
             total_count = len(rows)
             vectors: list[SessionFeatureVector] = []
@@ -567,9 +578,9 @@ class SessionRepository:
                 )
             return vectors
 
-    def compute_analytics_summary(self) -> AnalyticsDashboardResponse:
-        """Compute PCA projections, clusters, and longitudinal trends directly from database."""
-        vectors = self.get_all_feature_vectors(order="asc")
+    def compute_analytics_summary(self, owner_id: str = "local") -> AnalyticsDashboardResponse:
+        """Compute PCA projections, clusters, and longitudinal trends for owner_id."""
+        vectors = self.get_all_feature_vectors(order="asc", owner_id=owner_id)
         pca_result, clusters = compute_pca_and_clustering(vectors)
         trends = compute_delivery_trends(vectors)
 

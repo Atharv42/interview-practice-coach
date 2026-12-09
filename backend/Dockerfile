@@ -8,12 +8,15 @@ FROM python:3.11-slim AS runtime
 # Set security and Python runtime environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    ENVIRONMENT=production \
     PORT=8000 \
     HOST=0.0.0.0 \
     WHISPER_MODEL_SIZE=tiny \
     WHISPER_DEVICE=cpu \
     WHISPER_COMPUTE_TYPE=int8 \
     HF_HOME=/app/models_cache \
+    WHISPER_DOWNLOAD_ROOT=/app/models_cache \
+    UPLOAD_TEMP_DIR=/app/tmp \
     PRACTICE_COACH_DB_PATH=/app/data/practice_coach.db
 
 WORKDIR /app
@@ -26,9 +29,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create non-privileged user and writable persistent directories
+# Create non-privileged user and writable persistent/temp directories
 RUN useradd -m -u 1000 appuser && \
-    mkdir -p /app/data /app/models_cache && \
+    mkdir -p /app/data /app/models_cache /app/tmp && \
     chown -R appuser:appuser /app
 
 # Install Python dependencies
@@ -44,9 +47,9 @@ USER appuser
 
 EXPOSE 8000
 
-# Container healthcheck testing /health endpoint
+# Container readiness healthcheck testing SQLite, temp dir, cache dir, and auth config
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -f http://127.0.0.1:8000/health || exit 1
+    CMD curl -f http://127.0.0.1:8000/health/ready || exit 1
 
-# Production startup command
+# Single-worker uvicorn required for SQLite WAL writes and in-memory WebSocket state
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

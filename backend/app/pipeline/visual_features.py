@@ -91,7 +91,9 @@ def compute_head_stability(
         Tuple of (stability_score [0.0 - 1.0], displacement_variance).
     """
     valid_coords = [(f.nose_tip.x, f.nose_tip.y) for f in frames if f.nose_tip]
-    if len(valid_coords) < 2:
+    if len(valid_coords) == 0:
+        return 0.0, 0.0
+    if len(valid_coords) == 1:
         return 1.0, 0.0
 
     mean_x = sum(pt[0] for pt in valid_coords) / len(valid_coords)
@@ -192,7 +194,7 @@ def compute_visual_metrics(
             face_detected_ratio=0.0,
             centered_gaze_ratio=0.0,
             gaze_distribution={"center": 0.0, "left": 0.0, "right": 0.0, "up": 0.0, "down": 0.0},
-            head_stability_score=1.0,
+            head_stability_score=0.0,
             head_movement_variance=0.0,
             hands_visible_ratio=0.0,
             hand_gestures_per_minute=0.0,

@@ -59,12 +59,13 @@ export const SessionHistory: React.FC<SessionHistoryProps> = ({
     }
 
     setDeletingId(sessionId);
+    setErrorMessage(null);
     try {
       await api.deleteSession(sessionId);
       setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
       setTotalCount((prev) => Math.max(0, prev - 1));
     } catch (err: unknown) {
-      alert(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+      setErrorMessage(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setDeletingId(null);
     }

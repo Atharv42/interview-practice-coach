@@ -88,13 +88,25 @@ class CoachingEvaluationResponse(BaseModel):
         default_factory=list, description="Concrete, actionable recommendations for improvement"
     )
     sample_polished_excerpt: str | None = Field(
-        None, description="Polished rephrased sentence demonstrating high executive impact"
+        None, description="Filler-cleaned opening sentence excerpt"
+    )
+    evaluation_mode: str = Field(
+        default="rule_based_beta",
+        description="Evaluation mode: rule_based_beta (no external LLM required)",
+    )
+    ai_credentials_configured: bool = Field(
+        default=False,
+        description="Whether optional external AI coaching credentials are configured",
+    )
+    is_verified_scoring: bool = Field(
+        default=False,
+        description="False during beta: scores reflect heuristic rules, not verified grading",
     )
     ethical_disclaimer: str = Field(
         default=(
-            "Ethical design note: AI coaching advice evaluates structural completeness "
-            "(STAR method) and objective delivery mechanics. Designed for constructive "
-            "self-practice and does not determine real hiring decisions."
+            "Ethical design & beta notice: Coaching feedback currently uses deterministic "
+            "heuristic rules (STAR pattern checks and delivery thresholds), not verified "
+            "AI semantic grading or hiring evaluations."
         ),
-        description="Ethical disclaimer",
+        description="Ethical and beta limitation disclaimer",
     )

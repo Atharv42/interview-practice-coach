@@ -1,41 +1,29 @@
-"""SQLite persistence engine, connection manager, and schema definitions."""
+"""Database persistence engine supporting local SQLite and Neon PostgreSQL."""
 
+from __future__ import annotations
+
+import logging
 import os
 import sqlite3
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse, urlunparse
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
+CURRENT_SCHEMA_VERSION = 2
 
-
-def resolve_db_path() -> str:
-    """Resolve the SQLite database file path from environment variables or default."""
-    base_dir = Path(__file__).resolve().parent.parent.parent
-    env_path = os.getenv("PRACTICE_COACH_DB_PATH") or os.getenv("DATABASE_URL")
-    if env_path:
-        path_str = env_path
-        if path_str.startswith("sqlite:///"):
-            path_str = path_str[len("sqlite:///") :]
-        elif path_str.startswith("sqlite://"):
-            path_str = path_str[len("sqlite://") :]
-
-        if path_str == ":memory:" or path_str.startswith("file:mem"):
-            return path_str
-        if not os.path.isabs(path_str):
-            return str((base_dir / path_str).resolve())
-        return path_str
-
-    # Default location: backend directory root
-    return str((base_dir / DEFAULT_DB_FILENAME).resolve())
-
-
-SCHEMA_SQL = """
+SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL DEFAULT 'local',
     title TEXT,
     notes TEXT,
     created_at TEXT NOT NULL,
@@ -101,49 +89,407 @@ CREATE TABLE IF NOT EXISTS session_feature_vectors (
     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at);
 """
 
+POSTGRES_SCHEMA_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL DEFAULT 'local',
+        title TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        language TEXT NOT NULL DEFAULT 'en'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS audio_metrics (
+        session_id TEXT PRIMARY KEY,
+        has_metrics INTEGER NOT NULL DEFAULT 1,
+        transcript TEXT NOT NULL DEFAULT '',
+        language TEXT NOT NULL DEFAULT 'en',
+        language_probability DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+        total_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        speaking_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        total_words INTEGER NOT NULL DEFAULT 0,
+        words_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        articulation_rate_wpm DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        filler_words_count INTEGER NOT NULL DEFAULT 0,
+        filler_words_ratio DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        filler_words_breakdown_json TEXT NOT NULL DEFAULT '{}',
+        pause_count INTEGER NOT NULL DEFAULT 0,
+        total_pause_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        average_pause_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        longest_pause_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        pause_threshold_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+        pauses_json TEXT NOT NULL DEFAULT '[]',
+        segments_json TEXT NOT NULL DEFAULT '[]',
+        words_json TEXT NOT NULL DEFAULT '[]',
+        FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS visual_metrics (
+        session_id TEXT PRIMARY KEY,
+        total_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        frames_analyzed INTEGER NOT NULL DEFAULT 0,
+        face_detected_ratio DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        centered_gaze_ratio DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        gaze_distribution_json TEXT NOT NULL DEFAULT '{}',
+        head_stability_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        head_movement_variance DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        hands_visible_ratio DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        hand_gestures_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        tracking_notes_json TEXT NOT NULL DEFAULT '[]',
+        ethical_disclaimer TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS session_feature_vectors (
+        session_id TEXT PRIMARY KEY,
+        session_index INTEGER NOT NULL DEFAULT 0,
+        timestamp_iso TEXT,
+        has_audio INTEGER NOT NULL DEFAULT 0,
+        has_visual INTEGER NOT NULL DEFAULT 0,
+        words_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        articulation_rate_wpm DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        filler_words_ratio DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        average_pause_duration_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        pause_frequency_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        centered_gaze_ratio DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        head_stability_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        hand_gestures_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        user_id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at)",
+]
+
+
+class DatabaseConnectionError(RuntimeError):
+    """Raised when the configured database cannot be reached or initialized."""
+
+
+def is_postgres_url(db_target: str) -> bool:
+    """Return True if the connection target is a PostgreSQL DSN."""
+    lower = db_target.strip().lower()
+    return lower.startswith(("postgresql://", "postgres://", "postgresql+psycopg://"))
+
+
+def normalize_postgres_dsn(raw_url: str) -> str:
+    """Normalize postgres:// or sqlalchemy DSNs for psycopg3 and ensure Neon SSL defaults."""
+    url = raw_url.strip()
+    if url.startswith("postgresql+psycopg://"):
+        url = "postgresql://" + url[len("postgresql+psycopg://") :]
+    elif url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    query = parsed.query
+    if host and host not in {"localhost", "127.0.0.1", "::1"} and "sslmode=" not in query:
+        query = f"{query}&sslmode=require" if query else "sslmode=require"
+        url = urlunparse(parsed._replace(query=query))
+    return url
+
+
+def mask_dsn(dsn: str) -> str:
+    """Redact credentials in a PostgreSQL connection string for safe logging."""
+    if not is_postgres_url(dsn):
+        return dsn
+    parsed = urlparse(normalize_postgres_dsn(dsn))
+    if parsed.password:
+        netloc = parsed.netloc.replace(f":{parsed.password}@", ":***@")
+        return urlunparse(parsed._replace(netloc=netloc))
+    return dsn
+
+
+def resolve_db_path() -> str:
+    """Resolve database URL or SQLite path from DATABASE_URL / PRACTICE_COACH_DB_PATH."""
+    base_dir = Path(__file__).resolve().parent.parent.parent
+    env_path = os.getenv("DATABASE_URL") or os.getenv("PRACTICE_COACH_DB_PATH")
+    if env_path:
+        path_str = env_path.strip()
+        if is_postgres_url(path_str):
+            return normalize_postgres_dsn(path_str)
+
+        if path_str.startswith("sqlite:///"):
+            path_str = path_str[len("sqlite:///") :]
+        elif path_str.startswith("sqlite://"):
+            path_str = path_str[len("sqlite://") :]
+
+        if path_str == ":memory:" or path_str.startswith("file:mem"):
+            return path_str
+        if not os.path.isabs(path_str):
+            return str((base_dir / path_str).resolve())
+        return path_str
+
+    return str((base_dir / DEFAULT_DB_FILENAME).resolve())
+
+
+def adapt_sql_placeholders(sql: str, is_postgres: bool) -> str:
+    """Translate '?' positional bind placeholders to '%s' for psycopg."""
+    if not is_postgres:
+        return sql
+    return sql.replace("?", "%s")
+
+
+class ConnectionAdapter:
+    """Uniform DB connection interface wrapping sqlite3 or psycopg connections."""
+
+    def __init__(self, raw_conn: Any, is_postgres: bool) -> None:
+        self._conn = raw_conn
+        self.is_postgres = is_postgres
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()):
+        """Execute a parameterized query with automatic dialect placeholder adaptation."""
+        adapted = adapt_sql_placeholders(sql, self.is_postgres)
+        return self._conn.execute(adapted, params)
+
+    def executescript(self, script: str) -> None:
+        """Execute multi-statement DDL scripts cleanly on SQLite or PostgreSQL."""
+        if not self.is_postgres:
+            self._conn.executescript(script)
+            return
+        for stmt in script.split(";"):
+            cleaned = stmt.strip()
+            if cleaned:
+                self._conn.execute(cleaned)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
 
 class Database:
-    """Manages SQLite database connections, initialization, and transaction lifecycles."""
+    """Manages SQLite and Neon PostgreSQL connections, pooling, initialization, and migrations."""
 
     def __init__(self, db_path: str | None = None) -> None:
         self.db_path = db_path or resolve_db_path()
-        self._is_memory = self.db_path == ":memory:" or self.db_path.startswith("file:mem")
+        self.is_postgres = is_postgres_url(self.db_path)
+        self._is_memory = (not self.is_postgres) and (
+            self.db_path == ":memory:" or self.db_path.startswith("file:mem")
+        )
         self._memory_conn: sqlite3.Connection | None = None
+        self._pg_pool: Any = None
         self._lock = threading.Lock()
+        self._schema_initialized = False
 
-        if not self._is_memory:
-            # Ensure target parent directory exists
+        if self.is_postgres:
+            self.db_path = normalize_postgres_dsn(self.db_path)
+            self._init_pg_pool()
+            try:
+                self._init_db()
+            except Exception as exc:
+                logger.warning(
+                    "Initial PostgreSQL connection/migration deferred (%s): %s",
+                    mask_dsn(self.db_path),
+                    type(exc).__name__,
+                )
+        elif not self._is_memory:
             db_dir = os.path.dirname(os.path.abspath(self.db_path))
             if db_dir:
                 os.makedirs(db_dir, exist_ok=True)
+            self._init_db()
         else:
-            # Persistent in-memory connection
             self._memory_conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory_conn.row_factory = sqlite3.Row
             self._memory_conn.execute("PRAGMA foreign_keys = ON;")
+            self._init_db()
 
-        self._init_db()
+    def _init_pg_pool(self) -> None:
+        """Initialize lazy psycopg connection pool tuned for Neon Serverless PostgreSQL."""
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        min_size = max(0, int(os.getenv("DB_POOL_MIN_SIZE", "0")))
+        max_size = max(1, int(os.getenv("DB_POOL_MAX_SIZE", "5")))
+        connect_timeout = max(1, int(os.getenv("DB_CONNECT_TIMEOUT", "10")))
+
+        self._pg_pool = ConnectionPool(
+            conninfo=self.db_path,
+            min_size=min_size,
+            max_size=max_size,
+            timeout=15.0,
+            max_idle=240.0,
+            check=ConnectionPool.check_connection,
+            kwargs={"row_factory": dict_row, "connect_timeout": connect_timeout},
+            open=True,
+        )
+
+    def _ensure_pg_schema(self, conn: ConnectionAdapter) -> None:
+        """Create PostgreSQL tables and run additive migrations."""
+        for stmt in POSTGRES_SCHEMA_STATEMENTS:
+            conn.execute(stmt)
+        self._apply_migrations(conn)
+        self._schema_initialized = True
 
     def _init_db(self) -> None:
-        """Create database tables and apply default pragmas."""
-        with self.connection() as conn:
+        """Create database tables, apply pragmas, and execute schema migrations."""
+        if self.is_postgres:
+            with self.connection(ensure_schema=False) as conn:
+                self._ensure_pg_schema(conn)
+            return
+
+        with self.connection(ensure_schema=False) as conn:
             if not self._is_memory:
                 try:
                     conn.execute("PRAGMA journal_mode = WAL;")
+                    conn.execute("PRAGMA synchronous = NORMAL;")
                 except sqlite3.Error:
                     pass
-            conn.executescript(SCHEMA_SQL)
+            conn.executescript(SQLITE_SCHEMA_V1)
+            self._apply_migrations(conn)
+            self._schema_initialized = True
+
+    def _apply_migrations(self, conn: ConnectionAdapter) -> None:
+        """Apply idempotent schema migrations without losing existing session data."""
+        now_iso = datetime.now(UTC).isoformat()
+
+        # Migration 1: Base tables recorded
+        existing_v1 = conn.execute(
+            "SELECT version FROM schema_migrations WHERE version = ?",
+            (1,),
+        ).fetchone()
+        if existing_v1 is None:
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (1, now_iso),
+            )
+
+        # Migration 2: Add owner_id column to existing v1 sessions table + owner index + users table
+        if self.is_postgres:
+            col_row = conn.execute(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'sessions'
+                  AND column_name = 'owner_id'
+                """
+            ).fetchone()
+            has_owner_col = col_row is not None
+        else:
+            cols = conn.execute("PRAGMA table_info(sessions)").fetchall()
+            has_owner_col = any(c["name"] == "owner_id" for c in cols)
+
+        if not has_owner_col:
+            conn.execute("ALTER TABLE sessions ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_owner_created "
+            "ON sessions(owner_id, created_at)"
+        )
+
+        existing_v2 = conn.execute(
+            "SELECT version FROM schema_migrations WHERE version = ?",
+            (CURRENT_SCHEMA_VERSION,),
+        ).fetchone()
+        if existing_v2 is None:
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (CURRENT_SCHEMA_VERSION, now_iso),
+            )
+
+    def get_schema_version(self) -> int:
+        """Return latest applied schema migration version."""
+        with self.connection() as conn:
+            row = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
+            return int(row["v"]) if row and row["v"] is not None else 0
+
+    def check_health(self) -> tuple[bool, str]:
+        """Verify database connectivity and required schema tables."""
+        try:
+            with self.connection() as conn:
+                conn.execute("SELECT 1").fetchone()
+                if self.is_postgres:
+                    rows = conn.execute(
+                        "SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public'"
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                tables = {row["name"] for row in rows}
+                required = {
+                    "sessions",
+                    "audio_metrics",
+                    "visual_metrics",
+                    "session_feature_vectors",
+                    "users",
+                }
+                missing = sorted(required - tables)
+                if missing:
+                    return False, f"Missing database tables: {', '.join(missing)}"
+            return True, "ok"
+        except Exception as exc:
+            return False, f"Database check failed: {type(exc).__name__}"
 
     @contextmanager
-    def connection(self) -> Generator[sqlite3.Connection, None, None]:
-        """Context manager providing an active SQLite connection with automatic commit/rollback."""
+    def connection(self, ensure_schema: bool = True) -> Generator[ConnectionAdapter, None, None]:
+        """Context manager providing an active database connection with commit/rollback."""
+        if self.is_postgres:
+            if self._pg_pool is None:
+                raise DatabaseConnectionError("PostgreSQL connection pool is not initialized.")
+            try:
+                with self._pg_pool.connection() as raw_conn:
+                    adapter = ConnectionAdapter(raw_conn, is_postgres=True)
+                    if ensure_schema and not self._schema_initialized:
+                        self._ensure_pg_schema(adapter)
+                    try:
+                        yield adapter
+                        raw_conn.commit()
+                    except Exception:
+                        raw_conn.rollback()
+                        raise
+            except DatabaseConnectionError:
+                raise
+            except Exception as exc:
+                # Re-raise sqlite/psycopg pool errors safely without leaking credentials
+                import psycopg
+
+                if isinstance(exc, (psycopg.OperationalError, psycopg.errors.Error)):
+                    raise DatabaseConnectionError(
+                        f"PostgreSQL operation failed ({type(exc).__name__})."
+                    ) from exc
+                raise
+            return
+
         if self._is_memory and self._memory_conn is not None:
             with self._lock:
+                adapter = ConnectionAdapter(self._memory_conn, is_postgres=False)
                 try:
-                    yield self._memory_conn
+                    yield adapter
                     self._memory_conn.commit()
                 except Exception:
                     self._memory_conn.rollback()
@@ -153,8 +499,10 @@ class Database:
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        adapter = ConnectionAdapter(conn, is_postgres=False)
         try:
-            yield conn
+            yield adapter
             conn.commit()
         except Exception:
             conn.rollback()
@@ -163,7 +511,13 @@ class Database:
             conn.close()
 
     def close(self) -> None:
-        """Close persistent connections if open."""
+        """Close persistent connections or PostgreSQL pool."""
+        if self._pg_pool is not None:
+            try:
+                self._pg_pool.close()
+            except Exception:
+                pass
+            self._pg_pool = None
         if self._memory_conn is not None:
             try:
                 self._memory_conn.close()
@@ -180,8 +534,11 @@ def get_database(db_path: str | None = None) -> Database:
     """Thread-safe accessor for the default Database instance."""
     global _db_instance
     with _db_lock:
-        if _db_instance is None or (db_path and _db_instance.db_path != db_path):
-            _db_instance = Database(db_path=db_path)
+        target = db_path or resolve_db_path()
+        if _db_instance is None or _db_instance.db_path != target:
+            if _db_instance is not None:
+                _db_instance.close()
+            _db_instance = Database(db_path=target)
         return _db_instance
 
 

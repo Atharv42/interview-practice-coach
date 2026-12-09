@@ -186,10 +186,38 @@ def compute_pca_and_clustering(
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
 
+    # Guard against zero-variance matrices (e.g. identical sessions) which cause NaN in PCA
+    if float(np.var(X_scaled)) < 1e-12:
+        points = [
+            PCAProjectionPoint(
+                session_id=vec.session_id,
+                session_index=vec.session_index,
+                pca_x=0.0,
+                pca_y=0.0,
+                cluster_id=0,
+                cluster_label="Uniform Delivery Profile",
+            )
+            for vec in vectors
+        ]
+        fallback_pca = PCAResult(
+            is_fallback=True,
+            status_message=(
+                "Sessions currently share identical feature values (zero variance). "
+                "Record varied delivery sessions to compute 2D PCA separation."
+            ),
+            explained_variance_ratio=[],
+            feature_loadings={},
+            points=points,
+        )
+        return fallback_pca, []
+
     # 2. PCA 2D projection
     pca = PCA(n_components=2, random_state=random_state)
     coords_2d = pca.fit_transform(X_scaled)
-    explained_var = [round(float(v), 4) for v in pca.explained_variance_ratio_]
+    explained_var = [
+        0.0 if np.isnan(v) or np.isinf(v) else round(float(v), 4)
+        for v in pca.explained_variance_ratio_
+    ]
 
     # Feature loadings for PC1 and PC2
     loadings: dict[str, dict[str, float]] = {}
@@ -199,8 +227,10 @@ def compute_pca_and_clustering(
             "PC2": round(float(pca.components_[1, i]), 4),
         }
 
-    # 3. K-Means clustering
-    n_clusters = 2 if n_samples < 6 else 3
+    # 3. K-Means clustering (cap n_clusters by distinct points to avoid duplicate-centroid warnings)
+    distinct_rows = len(np.unique(np.round(X_scaled, decimals=6), axis=0))
+    desired_clusters = 2 if n_samples < 6 else 3
+    n_clusters = max(1, min(desired_clusters, distinct_rows))
     kmeans = KMeans(n_clusters=n_clusters, random_state=random_state, n_init=10)
     cluster_labels = kmeans.fit_predict(X_scaled)
 

@@ -67,3 +67,17 @@ jobs:
         run: |
           cd frontend
           npm run build
+
+  docker:
+    name: Docker Image Build Verification
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build Backend Docker Image
+        run: docker build -t interview-coach-backend:ci ./backend
+
+      - name: Build Frontend Docker Image
+        run: docker build -t interview-coach-frontend:ci ./frontend

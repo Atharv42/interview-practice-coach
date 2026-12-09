@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "tiny")
 DEFAULT_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 DEFAULT_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+DEFAULT_DOWNLOAD_ROOT = os.getenv("WHISPER_DOWNLOAD_ROOT", "").strip() or None
+LOW_MEMORY_ALLOWED_MODELS = {"tiny", "tiny.en", "base", "base.en"}
 
 
 class AudioTranscriber:
@@ -40,16 +42,25 @@ class AudioTranscriber:
 
     _instance: AudioTranscriber | None = None
     _lock = threading.Lock()
+    _semaphore: threading.BoundedSemaphore | None = None
 
     def __init__(
         self,
-        model_size: str = DEFAULT_MODEL_SIZE,
-        device: str = DEFAULT_DEVICE,
-        compute_type: str = DEFAULT_COMPUTE_TYPE,
+        model_size: str | None = None,
+        device: str | None = None,
+        compute_type: str | None = None,
+        download_root: str | None = None,
+        cpu_threads: int | None = None,
     ) -> None:
-        self.model_size = model_size
-        self.device = device
-        self.compute_type = compute_type
+        self.model_size = model_size or os.getenv("WHISPER_MODEL_SIZE", DEFAULT_MODEL_SIZE)
+        self.device = device or os.getenv("WHISPER_DEVICE", DEFAULT_DEVICE)
+        self.compute_type = compute_type or os.getenv("WHISPER_COMPUTE_TYPE", DEFAULT_COMPUTE_TYPE)
+        self.download_root = (
+            download_root
+            if download_root is not None
+            else (os.getenv("WHISPER_DOWNLOAD_ROOT", "").strip() or DEFAULT_DOWNLOAD_ROOT)
+        )
+        self.cpu_threads = cpu_threads
         self._model = None
         self._model_init_lock = threading.Lock()
 
@@ -61,6 +72,26 @@ class AudioTranscriber:
                 cls._instance = cls()
             return cls._instance
 
+    @classmethod
+    def get_semaphore(cls) -> threading.BoundedSemaphore:
+        """Bounded semaphore preventing concurrent CPU/RAM exhaustion during transcription."""
+        with cls._lock:
+            if cls._semaphore is None:
+                from app.config import load_settings
+
+                limit = load_settings().max_concurrent_transcriptions
+                cls._semaphore = threading.BoundedSemaphore(limit)
+            return cls._semaphore
+
+    @property
+    def is_loaded(self) -> bool:
+        """Return True if Whisper model weights are initialized in memory."""
+        return self._model is not None
+
+    def ensure_loaded(self) -> None:
+        """Eagerly load Whisper model weights into memory."""
+        self._get_model()
+
     def _get_model(self):
         """Lazily initialize the faster-whisper model on first actual transcription request."""
         if self._model is None:
@@ -68,17 +99,39 @@ class AudioTranscriber:
                 if self._model is None:
                     from faster_whisper import WhisperModel
 
+                    from app.config import load_settings
+
+                    cfg = load_settings()
+                    if cfg.low_memory_mode and self.model_size not in LOW_MEMORY_ALLOWED_MODELS:
+                        raise RuntimeError(
+                            f"Model '{self.model_size}' exceeds LOW_MEMORY_MODE "
+                            "limits (<=512MB RAM). Use 'tiny'/'base' or an external API."
+                        )
+
+                    threads = (
+                        self.cpu_threads
+                        if self.cpu_threads is not None
+                        else cfg.whisper_cpu_threads
+                    )
                     logger.info(
-                        "Loading faster-whisper model (size: %s, device: %s, compute_type: %s)...",
+                        "Loading faster-whisper (size=%s, dev=%s, compute=%s, thr=%s, root=%s)...",
                         self.model_size,
                         self.device,
                         self.compute_type,
+                        threads,
+                        self.download_root or "default_hf_cache",
                     )
-                    self._model = WhisperModel(
-                        self.model_size,
-                        device=self.device,
-                        compute_type=self.compute_type,
-                    )
+                    kwargs: dict[str, object] = {
+                        "device": self.device,
+                        "compute_type": self.compute_type,
+                        "cpu_threads": threads,
+                        "num_workers": 1,
+                    }
+                    if self.download_root:
+                        os.makedirs(self.download_root, exist_ok=True)
+                        kwargs["download_root"] = self.download_root
+
+                    self._model = WhisperModel(self.model_size, **kwargs)
                     logger.info("faster-whisper model loaded successfully.")
         return self._model
 
@@ -110,6 +163,7 @@ class AudioTranscriber:
                 beam_size=5,
                 language=language,
                 word_timestamps=True,
+                condition_on_previous_text=False,
                 vad_filter=True,
                 vad_parameters=dict(min_silence_duration_ms=500),
             )

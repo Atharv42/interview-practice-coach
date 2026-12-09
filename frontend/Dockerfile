@@ -24,22 +24,19 @@ ENV VITE_WS_URL=$VITE_WS_URL
 
 RUN npm run build
 
-# --- Stage 2: Production Nginx Server ---
-FROM nginx:1.25-alpine AS runner
-
-# Remove default nginx static assets
-RUN rm -rf /usr/share/nginx/html/*
+# --- Stage 2: Unprivileged Production Nginx Server ---
+FROM nginxinc/nginx-unprivileged:1.25-alpine AS runner
 
 # Copy compiled frontend assets from builder stage
 COPY --from=builder /app/dist /usr/share/nginx/html
 
-# Copy custom Nginx configuration
+# Copy custom Nginx configuration (listens on unprivileged port 8080)
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
+EXPOSE 8080
 
 # Health check to ensure Nginx is serving index.html
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget -qO- http://localhost:80/ || exit 1
+    CMD wget -qO- http://127.0.0.1:8080/ || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]

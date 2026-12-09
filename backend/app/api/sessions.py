@@ -1,5 +1,7 @@
 """API endpoints for practice session management, persistence, and historical analytics."""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.models.analytics import AnalyticsDashboardResponse
@@ -9,11 +11,13 @@ from app.models.session import (
     SessionDetailResponse,
     SessionListResponse,
 )
+from app.security import get_current_owner
 from app.storage.session_repository import (
     SessionAlreadyExistsError,
     SessionRepository,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/sessions", tags=["Practice Sessions"])
 
 
@@ -36,19 +40,21 @@ def get_session_repo() -> SessionRepository:
 def create_session(
     payload: SessionCreateRequest,
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> SessionDetailResponse:
-    """Persist session metadata and delivery mechanics into local storage."""
+    """Persist session metadata and delivery mechanics scoped to owner_id."""
     try:
-        return repo.create_session(payload)
+        return repo.create_session(payload, owner_id=owner_id)
     except SessionAlreadyExistsError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(e),
         ) from e
     except Exception as e:
+        logger.exception("Failed to persist practice session: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to persist practice session: {e}",
+            detail="Failed to persist practice session.",
         ) from e
 
 
@@ -68,9 +74,12 @@ def list_sessions(
         description="Sort order by created_at ('asc' or 'desc')",
     ),
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> SessionListResponse:
     """List session summaries with pagination and chronological sorting."""
-    summaries, total = repo.list_sessions(limit=limit, offset=offset, order=order)
+    summaries, total = repo.list_sessions(
+        limit=limit, offset=offset, order=order, owner_id=owner_id
+    )
     return SessionListResponse(
         total=total,
         limit=limit,
@@ -92,9 +101,10 @@ def list_sessions(
 )
 def get_persisted_sessions_analytics(
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> AnalyticsDashboardResponse:
     """Compute longitudinal delivery trends and PCA archetype clustering from database."""
-    return repo.compute_analytics_summary()
+    return repo.compute_analytics_summary(owner_id=owner_id)
 
 
 @router.get(
@@ -107,9 +117,10 @@ def get_persisted_sessions_analytics(
 def get_session(
     session_id: str,
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> SessionDetailResponse:
     """Fetch complete session details by unique identifier."""
-    session = repo.get_session(session_id)
+    session = repo.get_session(session_id, owner_id=owner_id)
     if not session:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -131,9 +142,10 @@ def get_session(
 def delete_session(
     session_id: str,
     repo: SessionRepository = Depends(get_session_repo),
+    owner_id: str = Depends(get_current_owner),
 ) -> SessionDeleteResponse:
     """Permanently delete a session and cascading records."""
-    deleted = repo.delete_session(session_id)
+    deleted = repo.delete_session(session_id, owner_id=owner_id)
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

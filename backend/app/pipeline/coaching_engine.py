@@ -1,6 +1,10 @@
 """AI Coaching engine evaluating STAR, content clarity, and delivery advice."""
 
+import json
+import logging
 import re
+
+import httpx
 
 from app.models.audio import AudioMetrics
 from app.models.coaching import (
@@ -10,6 +14,8 @@ from app.models.coaching import (
     STARFrameworkAnalysis,
 )
 from app.models.visual import VisualMetrics
+
+logger = logging.getLogger(__name__)
 
 # Common STAR method indicator phrases
 SITUATION_PATTERNS = [
@@ -302,11 +308,23 @@ def generate_delivery_advice(
     else:
         visual = "Visual metrics not recorded."
 
-    # Overall summary
-    summary = (
-        "Maintain this delivery foundation while fine-tuning pace moderation "
-        "and STAR structural clarity."
-    )
+    # Overall summary derived dynamically from recorded metrics
+    summary_parts: list[str] = []
+    if audio_metrics:
+        summary_parts.append(f"Pace averaged {audio_metrics.words_per_minute:.0f} WPM")
+        summary_parts.append(f"filler ratio {(audio_metrics.filler_words_ratio * 100):.1f}%")
+    if visual_metrics:
+        summary_parts.append(
+            f"experimental visual gaze centering {(visual_metrics.centered_gaze_ratio * 100):.0f}%"
+        )
+    if summary_parts:
+        summary = (
+            "Observed session metrics: "
+            + ", ".join(summary_parts)
+            + ". Review STAR alignment and delivery tips below."
+        )
+    else:
+        summary = "No acoustic or visual metrics were recorded; review transcript clarity below."
 
     return DeliveryCoachingAdvice(
         pacing_feedback=pacing,
@@ -318,7 +336,7 @@ def generate_delivery_advice(
 
 
 def generate_polished_excerpt(transcript: str) -> str | None:
-    """Generate a clean, high-impact rephrased opening sentence demonstration."""
+    """Generate a filler-cleaned opening sentence excerpt (rule-based cleanup)."""
     if not transcript or len(transcript.split()) < 10:
         return None
 
@@ -331,12 +349,103 @@ def generate_polished_excerpt(transcript: str) -> str | None:
     cleaned = re.sub(
         r"\b(um|uh|like|you know|basically|actually)\b", "", first, flags=re.IGNORECASE
     )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;-")
 
     if len(cleaned.split()) >= 6:
-        # Prepend polished executive framing
-        return f'Polished framing: "{cleaned[0].upper() + cleaned[1:]}."'
+        return f"{cleaned[0].upper() + cleaned[1:]}."
     return None
+
+
+def _try_external_ai_coaching(
+    transcript: str,
+    question_prompt: str | None,
+    baseline: CoachingEvaluationResponse,
+) -> CoachingEvaluationResponse | None:
+    """Optionally enrich coaching feedback via configured OpenAI-compatible provider."""
+    from app.config import load_settings
+
+    cfg = load_settings()
+    if not cfg.ai_credentials_configured:
+        return None
+    if cfg.ai_coaching_provider == "rule_based":
+        return None
+    if not transcript or len(transcript.split()) < 10:
+        return None
+
+    endpoint = cfg.ai_coaching_base_url.rstrip("/") + "/chat/completions"
+    prompt_payload = {
+        "question": question_prompt or "General interview question",
+        "transcript": transcript[:3000],
+        "star_score": baseline.star_analysis.overall_star_score,
+        "clarity_score": baseline.clarity.score,
+    }
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {cfg.ai_coaching_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": cfg.ai_coaching_model,
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are an objective interview delivery coach. Return strict JSON "
+                                "with keys: top_strengths (list of max 3 strings), "
+                                "areas_for_improvement (list of max 3 strings), "
+                                "sample_polished_excerpt (string), "
+                                "overall_delivery_summary (string). "
+                                "Do not infer emotions or personality."
+                            ),
+                        },
+                        {"role": "user", "content": json.dumps(prompt_payload)},
+                    ],
+                },
+            )
+        if resp.status_code >= 400:
+            logger.warning(
+                "External AI coaching returned HTTP %s; using fallback", resp.status_code
+            )
+            return None
+        content = resp.json()["choices"][0]["message"]["content"]
+        parsed = json.loads(content)
+        top_strengths = [str(s) for s in parsed.get("top_strengths", [])[:3] if str(s).strip()]
+        improvements = [
+            str(s) for s in parsed.get("areas_for_improvement", [])[:3] if str(s).strip()
+        ]
+        excerpt = parsed.get("sample_polished_excerpt")
+        summary = parsed.get("overall_delivery_summary")
+
+        updated_advice = baseline.delivery_advice.model_copy(
+            update={
+                "overall_delivery_summary": str(summary)
+                if summary
+                else baseline.delivery_advice.overall_delivery_summary
+            }
+        )
+        return baseline.model_copy(
+            update={
+                "delivery_advice": updated_advice,
+                "top_strengths": top_strengths or baseline.top_strengths,
+                "areas_for_improvement": improvements or baseline.areas_for_improvement,
+                "sample_polished_excerpt": str(excerpt)
+                if excerpt
+                else baseline.sample_polished_excerpt,
+                "evaluation_mode": "external_ai_assisted",
+                "ai_credentials_configured": True,
+                "is_verified_scoring": False,
+            }
+        )
+    except Exception as exc:
+        logger.warning(
+            "External AI coaching unavailable (%s); falling back cleanly.", type(exc).__name__
+        )
+        return None
 
 
 def evaluate_coaching(
@@ -347,24 +456,29 @@ def evaluate_coaching(
     visual_metrics: VisualMetrics | None = None,
 ) -> CoachingEvaluationResponse:
     """Comprehensive evaluation uniting STAR structure, content clarity, and delivery mechanics."""
+    from app.config import load_settings
+
+    settings = load_settings()
     text = transcript or ""
     star_analysis = evaluate_star_framework(text)
     clarity = evaluate_content_clarity(text, audio_metrics)
     delivery_advice = generate_delivery_advice(audio_metrics, visual_metrics)
     polished = generate_polished_excerpt(text)
 
-    # Derive Top Strengths
+    # Derive Top Strengths (strictly objective — no psychological or enthusiasm inferences)
     strengths: list[str] = []
     if star_analysis.action_detected and star_analysis.result_detected:
-        strengths.append("Clearly highlighted personal actions and outcomes.")
-    if clarity.filler_density_percent <= 3.0:
-        strengths.append("High verbal clarity with minimal filler words.")
+        strengths.append("Included explicit action verbs and outcome phrasing.")
+    if clarity.filler_density_percent <= 3.0 and clarity.word_count > 0:
+        strengths.append("Low filler-word density relative to spoken word count.")
     if audio_metrics and 125.0 <= audio_metrics.words_per_minute <= 165.0:
-        strengths.append(f"Conversational pacing ({audio_metrics.words_per_minute:.0f} WPM).")
+        strengths.append(
+            f"Conversational speaking pace ({audio_metrics.words_per_minute:.0f} WPM)."
+        )
     if visual_metrics and visual_metrics.centered_gaze_ratio >= 0.75:
-        strengths.append("Consistent eye contact oriented toward the camera cone.")
+        strengths.append("Experimental camera-cone gaze remained centered for most frames.")
     if not strengths:
-        strengths.append("Addressed the prompt directly with good enthusiasm.")
+        strengths.append("Completed practice recording with saved transcript for self-review.")
 
     # Derive Actionable Improvement Areas
     improvements: list[str] = []
@@ -388,7 +502,7 @@ def evaluate_coaching(
             "Practice delivering this answer in under 90 seconds for tighter conciseness."
         )
 
-    return CoachingEvaluationResponse(
+    baseline = CoachingEvaluationResponse(
         session_id=session_id,
         question_prompt=question_prompt,
         clarity=clarity,
@@ -397,4 +511,10 @@ def evaluate_coaching(
         top_strengths=strengths[:3],
         areas_for_improvement=improvements[:3],
         sample_polished_excerpt=polished,
+        evaluation_mode="rule_based_beta",
+        ai_credentials_configured=settings.ai_credentials_configured,
+        is_verified_scoring=False,
     )
+
+    enriched = _try_external_ai_coaching(text, question_prompt, baseline)
+    return enriched or baseline
