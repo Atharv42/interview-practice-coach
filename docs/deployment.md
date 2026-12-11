@@ -66,9 +66,9 @@ Measured locally on Python 3.13 (`backend/.venv`):
    - **Start Command**: `python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
    - **Health Check Path**: `/health/ready`
 2. Configure **Environment Variables** in Render (secrets only on backend):
-   - `ENVIRONMENT=staging`
+   - `ENVIRONMENT=staging` (or `production`, which automatically enables `LOW_MEMORY_MODE=true` and disables `/docs`)
    - `DATABASE_URL=<neon-postgresql-url>`
-   - `ALLOWED_ORIGINS=https://<your-project>.pages.dev`
+   - `ALLOWED_ORIGINS=https://<your-project>.pages.dev,https://<your-worker>.workers.dev`
    - `AUTH_SECRET=<openssl rand -hex 24>`
    - `BETA_ACCESS_TOKEN=<invite-passcode>`
    - `ALLOW_UNAUTHENTICATED_ACCESS=false`
@@ -78,13 +78,14 @@ Measured locally on Python 3.13 (`backend/.venv`):
 
 ---
 
-## 5. Cloudflare Pages Frontend Setup
+## 5. Cloudflare Pages / Workers Frontend Setup
 
-1. Create a **Pages** project on Cloudflare connected to your GitHub repository:
-   - **Root directory / Build path**: `frontend`
+1. Create a **Pages** project (or **Workers & Pages** Git build) on Cloudflare connected to your GitHub repository:
+   - **Production branch**: `deployment/beta` (or `main` once merged)
+   - **Root directory / Build path**: `frontend` (or `/frontend` in Workers Builds)
    - **Build command**: `npm ci && npm run build`
-   - **Build output directory**: `dist`
-2. Set **Environment Variables** (public values only — **no secrets**):
+   - **Build output directory** (Pages) / **Deploy command** (Workers): `dist` / `npx wrangler deploy`
+2. Set **Build Variables** (public values only — **no secrets**, under **Settings → Builds → Build variables** on Workers or **Environment variables** on Pages):
    - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
    - `VITE_WS_BASE_URL=wss://<your-render-service>.onrender.com`
 3. [frontend/public/_redirects](file:///c:/Users/user/Desktop/interview-practice-coach/frontend/public/_redirects) provides SPA routing fallback, and [frontend/public/_headers](file:///c:/Users/user/Desktop/interview-practice-coach/frontend/public/_headers) configures security headers and `Permissions-Policy: camera=(self), microphone=(self)`.
