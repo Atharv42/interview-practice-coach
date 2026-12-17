@@ -1,9 +1,11 @@
 import React from "react";
-import { Mic, Layers, History, TrendingUp, ShieldCheck, Activity, Lock } from "lucide-react";
+import { Mic, Layers, History, TrendingUp, ShieldCheck, Activity, Lock, MessageSquareText } from "lucide-react";
+
+export type AppTab = "studio" | "mock" | "interview" | "history" | "analytics";
 
 interface NavbarProps {
-  activeTab: "studio" | "mock" | "history" | "analytics";
-  setActiveTab: (tab: "studio" | "mock" | "history" | "analytics") => void;
+  activeTab: AppTab;
+  setActiveTab: (tab: AppTab) => void;
   isBackendHealthy: boolean | null;
   showLockButton?: boolean;
   onLock?: () => void;
@@ -46,6 +48,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <Layers size={18} />
             <span>Mock Interview</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-button ${activeTab === "interview" ? "active" : ""}`}
+            onClick={() => setActiveTab("interview")}
+          >
+            <MessageSquareText size={18} />
+            <span>Text Interview</span>
           </button>
 
           <button

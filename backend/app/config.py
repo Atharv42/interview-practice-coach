@@ -121,6 +121,11 @@ class Settings:
     llm_max_response_chars: int
     llm_structured_reasks: int
 
+    # Background jobs (single in-process worker; see app/interview/jobs.py)
+    job_worker_enabled: bool
+    job_worker_poll_seconds: float
+    evaluation_kick_inline: bool
+
     @property
     def is_production_like(self) -> bool:
         """Return True when running in staging or production environments."""
@@ -343,4 +348,9 @@ def load_settings() -> Settings:
             os.getenv("LLM_MAX_RESPONSE_CHARS"), default=60000, minimum=1000
         ),
         llm_structured_reasks=_parse_int(os.getenv("LLM_STRUCTURED_REASKS"), default=1, minimum=0),
+        job_worker_enabled=_parse_bool(os.getenv("JOB_WORKER_ENABLED"), default=True),
+        job_worker_poll_seconds=_parse_float(
+            os.getenv("JOB_WORKER_POLL_SECONDS"), default=3.0, minimum=0.5
+        ),
+        evaluation_kick_inline=_parse_bool(os.getenv("EVALUATION_KICK_INLINE"), default=True),
     )

@@ -36,3 +36,9 @@ def _no_real_llm_credentials(monkeypatch):
     """Never let a developer's real provider keys reach the network during tests."""
     for key in _LLM_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_background_job_worker(monkeypatch):
+    """Tests drive jobs explicitly; the polling worker would make timing non-deterministic."""
+    monkeypatch.setenv("JOB_WORKER_ENABLED", "false")

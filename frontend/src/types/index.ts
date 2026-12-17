@@ -394,3 +394,104 @@ export interface MockInterviewCompletedReport {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// v2 interviews (WP3): text-mode interview domain
+// ---------------------------------------------------------------------------
+
+export type InterviewStatus = "draft" | "active" | "completed" | "abandoned";
+export type InterviewTurnStatus = "asked" | "answered" | "skipped";
+export type EvaluationStatus = "pending" | "running" | "completed" | "failed";
+export type InterviewType = "behavioral" | "technical" | "system_design" | "leadership" | "mixed";
+export type InterviewDifficulty = "junior" | "mid" | "senior" | "staff";
+
+export interface CreateInterviewRequest {
+  role_title: string;
+  interview_type: InterviewType;
+  difficulty?: InterviewDifficulty | null;
+  question_count: number;
+  mode?: "text";
+}
+
+export interface InterviewAnswer {
+  answer_id: string;
+  input_mode: string;
+  answer_text: string;
+  word_count: number;
+  created_at: string;
+}
+
+export interface InterviewEvaluationResult {
+  top_strengths?: string[];
+  areas_for_improvement?: string[];
+  sample_polished_excerpt?: string | null;
+  evaluation_mode?: string;
+  is_verified_scoring?: boolean;
+  notice?: string;
+  star_analysis?: { overall_star_score?: number } | null;
+  clarity?: { score?: number } | null;
+}
+
+export interface InterviewEvaluation {
+  evaluation_id: string;
+  answer_id: string;
+  version: number;
+  status: EvaluationStatus;
+  evaluator?: string | null;
+  rubric_version?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  result?: InterviewEvaluationResult | null;
+  error_code?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InterviewTurn {
+  turn_id: string;
+  turn_index: number;
+  status: InterviewTurnStatus;
+  question_id?: string | null;
+  question_text: string;
+  question_category?: string | null;
+  difficulty?: string | null;
+  provenance: string;
+  asked_at: string;
+  answered_at?: string | null;
+  answer?: InterviewAnswer | null;
+  evaluation?: InterviewEvaluation | null;
+}
+
+export interface InterviewSummary {
+  interview_id: string;
+  status: InterviewStatus;
+  mode: string;
+  role_title: string;
+  interview_type: string;
+  difficulty?: string | null;
+  planned_question_count: number;
+  current_turn_index: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  started_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface InterviewDetail extends InterviewSummary {
+  turns: InterviewTurn[];
+  current_turn?: InterviewTurn | null;
+  answered_count: number;
+  pending_evaluations: number;
+}
+
+export interface InterviewListResponse {
+  interviews: InterviewSummary[];
+  total: number;
+}
+
+export interface SubmitAnswerResponse {
+  replayed: boolean;
+  interview_version: number;
+  turn: InterviewTurn;
+}
