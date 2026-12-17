@@ -86,6 +86,7 @@ Measured locally on Python 3.13 (`backend/.venv`):
    - **Root directory / Build path**: `frontend` (or `/frontend` in Workers Builds)
    - **Build command**: `npm ci && npm run build`
    - **Build output directory** (Pages) / **Deploy command** (Workers): `dist` / `npx wrangler deploy`
+   - Workers Builds reads [frontend/wrangler.jsonc](../frontend/wrangler.jsonc): it serves `dist` as static assets with single-page-app fallback. Its `name` must match the Worker's name in the dashboard (`interview-practice-coach`); change both together. Without this file `wrangler deploy` fails with "Missing entry-point to Worker script or to assets directory".
 2. Set **Build Variables** (public values only — **no secrets**, under **Settings → Builds → Build variables** on Workers or **Environment variables** on Pages):
    - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
    - `VITE_WS_BASE_URL=wss://<your-render-service>.onrender.com`
