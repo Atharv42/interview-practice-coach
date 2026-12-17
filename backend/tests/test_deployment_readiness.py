@@ -294,6 +294,15 @@ def test_websocket_disconnect_empty_does_not_persist_zombie_session(isolated_env
     assert summaries == []
 
 
+def test_uvicorn_websocket_protocol_available():
+    """Verify Uvicorn resolves an active WebSocket server protocol for real deployments."""
+    import uvicorn
+
+    cfg = uvicorn.Config("app.main:app", ws="auto")
+    cfg.load()
+    assert cfg.ws_protocol_class is not None
+
+
 def test_coaching_graceful_fallback_without_ai_credentials(isolated_env):
     """Verify coaching works cleanly without AI API keys and exposes beta metadata."""
     res = evaluate_coaching(

@@ -296,6 +296,13 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
                     clearTimeout(wsTimeoutRef.current);
                     wsTimeoutRef.current = null;
                   }
+                  if (wsFailedRef.current) {
+                    return;
+                  }
+                  if (wsRef.current) {
+                    wsRef.current.close();
+                    wsRef.current = null;
+                  }
                   if (msg.report.saved_to_db && msg.report.session_id && msg.report.audio_metrics) {
                     try {
                       const saved = await api.getSession(msg.report.session_id);
@@ -384,6 +391,10 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
           wsTimeoutRef.current = window.setTimeout(async () => {
             console.warn("WebSocket final_report timeout, falling back to batch upload");
             wsFailedRef.current = true;
+            if (wsRef.current) {
+              wsRef.current.close();
+              wsRef.current = null;
+            }
             await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
           }, 30000);
         } else {
