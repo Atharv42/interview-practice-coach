@@ -15,6 +15,7 @@ from app.interview.jobs import EvaluationJobRunner
 from app.interview.questions import plan_questions
 from app.interview.repository import InterviewRepository, JobRepository, VersionConflictError
 from app.main import app
+from app.pipeline.question_bank import QUESTION_REGISTRY
 from app.storage.database import CURRENT_SCHEMA_VERSION, Database, reset_database
 from app.storage.user_repository import UserRepository
 
@@ -368,6 +369,7 @@ def test_v4_database_upgrades_to_latest(tmp_path):
         "resumes",
         "job_contexts",
         "candidate_profiles",
+        "questions",
     ):
         raw.execute(f"DROP TABLE {table}")
     raw.commit()
@@ -376,6 +378,8 @@ def test_v4_database_upgrades_to_latest(tmp_path):
     assert db.get_schema_version() == CURRENT_SCHEMA_VERSION
     with db.connection() as conn:
         conn.execute("SELECT COUNT(*) FROM interviews").fetchone()
+        seeded = conn.execute("SELECT COUNT(*) AS n FROM questions").fetchone()["n"]
+    assert seeded == len(QUESTION_REGISTRY)
     db.close()
 
 

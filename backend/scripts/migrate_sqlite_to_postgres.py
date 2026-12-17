@@ -22,8 +22,10 @@ if str(BACKEND_DIR) not in sys.path:
 from app.storage.database import Database, mask_dsn  # noqa: E402
 
 # Interview domain (schema v5) and job context / resume / profile (v6) tables, copied verbatim
-# in foreign-key order.
+# in foreign-key order. Questions (v7): the shared bank is re-seeded by the target's own
+# migration, so its rows conflict and are skipped; owner rows are copied.
 INTERVIEW_TABLES: tuple[tuple[str, str], ...] = (
+    ("questions", "question_id"),
     ("job_contexts", "job_context_id"),
     ("resumes", "resume_id"),
     ("resume_fields", "field_id"),

@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -639,6 +639,45 @@ class Database:
             if not self._has_column(conn, "interviews", column):
                 conn.execute(f"ALTER TABLE interviews ADD COLUMN {column} TEXT")
 
+    def _migration_v7_question_bank(self, conn: ConnectionAdapter) -> None:
+        """Migration 7: DB-backed question bank seeded from the curated v1 questions."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS questions (
+                question_id TEXT PRIMARY KEY,
+                owner_id TEXT,
+                text TEXT NOT NULL,
+                normalized_text TEXT NOT NULL,
+                question_type TEXT NOT NULL,
+                category_label TEXT,
+                difficulty TEXT,
+                role_tags_json TEXT NOT NULL DEFAULT '[]',
+                skills_json TEXT NOT NULL DEFAULT '[]',
+                competencies_json TEXT NOT NULL DEFAULT '[]',
+                expected_concepts_json TEXT NOT NULL DEFAULT '[]',
+                grounding_json TEXT NOT NULL DEFAULT '[]',
+                rubric_ref TEXT,
+                context_hint TEXT NOT NULL DEFAULT '',
+                target_duration_seconds INTEGER NOT NULL DEFAULT 120,
+                provenance TEXT NOT NULL,
+                lifecycle TEXT NOT NULL DEFAULT 'draft',
+                source_job_context_id TEXT,
+                source_resume_id TEXT,
+                generation_model TEXT,
+                position INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_questions_owner_lifecycle "
+            "ON questions(owner_id, lifecycle, question_type)"
+        )
+        from app.questions.repository import seed_approved_bank
+
+        seed_approved_bank(conn)
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -676,6 +715,7 @@ class Database:
                     "resumes",
                     "resume_fields",
                     "candidate_profiles",
+                    "questions",
                 }
                 missing = sorted(required - tables)
                 if missing:
@@ -764,6 +804,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (4, Database._migration_v4_llm_usage),
     (5, Database._migration_v5_interview_core),
     (6, Database._migration_v6_job_context_resume),
+    (7, Database._migration_v7_question_bank),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard

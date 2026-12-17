@@ -40,6 +40,7 @@ from app.api.interviews import router as interviews_router
 from app.api.job_contexts import router as job_contexts_router
 from app.api.profile import router as profile_router
 from app.api.questions import router as questions_router
+from app.api.questions_v2 import router as questions_v2_router
 from app.api.resumes import router as resumes_router
 from app.api.sessions import router as sessions_router
 from app.api.streaming import router as streaming_router
@@ -291,6 +292,7 @@ app.include_router(interviews_router, prefix="/api/v2", dependencies=_beta_deps)
 app.include_router(job_contexts_router, prefix="/api/v2", dependencies=_beta_deps)
 app.include_router(resumes_router, prefix="/api/v2", dependencies=_beta_deps)
 app.include_router(profile_router, prefix="/api/v2", dependencies=_beta_deps)
+app.include_router(questions_v2_router, prefix="/api/v2", dependencies=_beta_deps)
 
 
 @app.get("/", response_model=RootResponse, summary="API Root")

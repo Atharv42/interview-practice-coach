@@ -412,6 +412,7 @@ export interface CreateInterviewRequest {
   interview_type: InterviewType;
   difficulty?: InterviewDifficulty | null;
   question_count: number;
+  question_ids?: string[] | null;
   mode?: "text";
 }
 
@@ -626,3 +627,56 @@ export type ProfileUpdate = Partial<
     | "default_job_context_id"
   >
 >;
+
+// ---------------------------------------------------------------------------
+// WP5: question bank v2 and grounded generation
+// ---------------------------------------------------------------------------
+
+export type QuestionType = "behavioral" | "technical" | "system_design" | "leadership" | "hr";
+export type QuestionLifecycle = "draft" | "approved" | "retired";
+export type QuestionProvenance = "approved_bank" | "generated" | "user_entered";
+
+export interface GroundingRef {
+  source: string;
+  kind: string;
+  value: string;
+}
+
+export interface BankQuestion {
+  question_id: string;
+  text: string;
+  question_type: QuestionType;
+  category_label?: string | null;
+  difficulty?: InterviewDifficulty | null;
+  role_tags: string[];
+  skills: string[];
+  competencies: string[];
+  expected_concepts: string[];
+  grounding: GroundingRef[];
+  rubric_ref?: string | null;
+  context_hint: string;
+  target_duration_seconds: number;
+  provenance: QuestionProvenance;
+  lifecycle: QuestionLifecycle;
+  shared: boolean;
+  source_job_context_id?: string | null;
+  source_resume_id?: string | null;
+  generation_model?: string | null;
+  created_at: string;
+}
+
+export interface GenerateQuestionsRequest {
+  job_context_id?: string | null;
+  resume_id?: string | null;
+  role_title?: string | null;
+  interview_type: InterviewType;
+  difficulty?: InterviewDifficulty | null;
+  count: number;
+}
+
+export interface GenerateQuestionsResponse {
+  method: "ai" | "fallback";
+  questions: BankQuestion[];
+  rejected: { text: string; reason: string }[];
+  warnings: string[];
+}
