@@ -322,9 +322,37 @@ export const api = {
     }
 
     const path = `/api/v1/ws/practice${sessionId ? `/${encodeURIComponent(sessionId)}` : ""}`;
-    const token = getStoredAuthToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+    // Credentials are sent in the first WebSocket frame (see getWebSocketAuthMessage), never
+    // in the URL, so tokens do not end up in proxy or access logs.
+    const qs = getStoredAuthToken() ? "?auth=message" : "";
     return `${wsBase}${path}${qs}`;
+  },
+
+  /**
+   * First-frame auth message for WebSocket connections opened with getWebSocketUrl().
+   * Returns null when no credentials are stored (open local development mode).
+   */
+  getWebSocketAuthMessage(): string | null {
+    const token = getStoredAuthToken();
+    return token ? JSON.stringify({ type: "auth", token }) : null;
+  },
+
+  /**
+   * Revoke every token issued to the signed-in account (server-side logout).
+   * Failures are ignored: the local session is cleared regardless.
+   */
+  async logout(): Promise<void> {
+    if (!getStoredAuthToken() || getStoredAuthMode() !== "bearer") {
+      return;
+    }
+    try {
+      await fetch(`${API_BASE}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+      });
+    } catch {
+      // Network failure: token still expires at its TTL; local session is cleared by caller.
+    }
   },
 
   /**

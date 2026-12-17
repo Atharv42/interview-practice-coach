@@ -1,5 +1,6 @@
 """WebSocket API endpoints for real-time practice audio, visual frames, and live alerts."""
 
+import asyncio
 import base64
 import binascii
 import json
@@ -17,12 +18,33 @@ from app.models.streaming import (
 )
 from app.models.visual import VisualFrameSample
 from app.pipeline.streaming_session import StreamingSession
-from app.security import verify_websocket_access
+from app.security import (
+    WS_AUTH_TIMEOUT_SECONDS,
+    WS_REQUIRED_MESSAGE,
+    resolve_websocket_message_token,
+    verify_websocket_access,
+    websocket_wants_message_auth,
+)
 from app.storage.session_repository import SessionRepository
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ws", tags=["Real-Time Streaming"])
+
+
+async def _await_message_auth(websocket: WebSocket) -> str | None:
+    """Wait for a first-frame ``{"type": "auth", "token": ...}`` message and resolve it."""
+    try:
+        raw = await asyncio.wait_for(websocket.receive_text(), timeout=WS_AUTH_TIMEOUT_SECONDS)
+        data = json.loads(raw)
+    except (TimeoutError, json.JSONDecodeError, WebSocketDisconnect, RuntimeError, KeyError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "auth":
+        return None
+    owner = await run_in_threadpool(resolve_websocket_message_token, data.get("token"))
+    if owner:
+        await websocket.send_json({"type": "auth_ok"})
+    return owner
 
 
 @router.websocket("/practice")
@@ -38,11 +60,24 @@ async def practice_streaming_endpoint(
     pacing updates and delivery alerts. Consolidates final report when stream ends.
     """
     allowed, reason, owner_id = verify_websocket_access(websocket)
-    if not allowed:
+    # ?auth=message: credentials arrive in the first frame instead of the URL. Used both when
+    # the handshake carried no credentials (auth required) and in open dev mode ("local"),
+    # so a signed-in developer still gets their own workspace.
+    deferred_auth = websocket_wants_message_auth(websocket) and (
+        (not allowed and reason == WS_REQUIRED_MESSAGE) or (allowed and owner_id == "local")
+    )
+    if not allowed and not deferred_auth:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=reason)
         return
 
     await websocket.accept()
+
+    if deferred_auth:
+        fallback_owner = owner_id if allowed else ""
+        owner_id = await _await_message_auth(websocket) or fallback_owner
+        if not owner_id:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=WS_REQUIRED_MESSAGE)
+            return
 
     active_session: StreamingSession | None = None
 
@@ -215,6 +250,10 @@ async def practice_streaming_endpoint(
                     await websocket.send_json(
                         {"type": ServerMessageType.ALERT, "alert": alert.model_dump()}
                     )
+
+            # Late/duplicate auth frame (already authenticated at handshake): acknowledge only
+            elif msg_type == "auth":
+                await websocket.send_json({"type": "auth_ok"})
 
             # 5. Heartbeat Ping
             elif msg_type == ClientMessageType.PING:

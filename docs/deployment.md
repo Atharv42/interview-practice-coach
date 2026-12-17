@@ -69,10 +69,11 @@ Measured locally on Python 3.13 (`backend/.venv`):
    - `ENVIRONMENT=staging` (or `production`, which automatically enables `LOW_MEMORY_MODE=true` and disables `/docs`)
    - `DATABASE_URL=<neon-postgresql-url>`
    - `ALLOWED_ORIGINS=https://<your-project>.pages.dev,https://<your-worker>.workers.dev`
-   - `AUTH_SECRET=<openssl rand -hex 24>`
+   - `AUTH_SECRET=<openssl rand -hex 32>` (**required** for user accounts; the server refuses to issue user tokens without it)
    - `BETA_ACCESS_TOKEN=<invite-passcode>`
    - `ALLOW_UNAUTHENTICATED_ACCESS=false`
    - `ALLOW_OPEN_REGISTRATION=false` (requires `BETA_ACCESS_TOKEN` as invite code to create accounts)
+   - `ADMIN_EMAILS=<you@example.com>` (accounts promoted to admin on register/login; every promotion is written to `audit_log`)
    - `LOW_MEMORY_MODE=true`, `WHISPER_MODEL_SIZE=tiny`, `WHISPER_CPU_THREADS=1`, `MAX_CONCURRENT_TRANSCRIPTIONS=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`
    - Optional external free APIs: `TRANSCRIPTION_API_KEY`, `AI_COACHING_API_KEY`
 
@@ -97,5 +98,5 @@ Measured locally on Python 3.13 (`backend/.venv`):
 1. **Render Cold Starts**: Render Free sleeps after 15 minutes of no traffic; first request after idle takes ~30–50 seconds.
 2. **Neon Compute Wake-Up**: Neon Free auto-suspends after ~5 minutes of inactivity; the pool uses pre-ping (`check_connection`) and returns `503` cleanly if temporarily unreachable.
 3. **Ephemeral Render Disk**: Audio files are stored strictly in transient temp files (`/tmp`) and unlinked immediately after metric extraction; raw audio/video is never retained.
-4. **Closed Beta Auth Scope**: Accounts use PBKDF2 passwords + signed HMAC tokens (`owner_id` isolation across sessions/analytics/WS). Email verification and password reset are not implemented yet — intended for closed beta, not open public multi-tenant launch.
+4. **Auth Scope**: PBKDF2 passwords + signed HMAC tokens bound to `users.token_version`, so logout, password change, role change and account disable revoke every outstanding token. Roles: `candidate`, `admin` (admin API under `/api/v1/admin`, audited). Login/register are rate limited in-process (one Uvicorn worker; use a shared store if you scale out). WebSocket clients send the token in the first frame (`?auth=message`), not the URL; `?token=` is still accepted for older clients. Email verification and self-service password reset are **not** implemented (need an email provider).
 5. **Disabled Client Webcam Landmarks & Heuristic Coaching**: Synthetic visual landmarks were removed; coaching falls back to deterministic STAR rules when no external AI key is set.

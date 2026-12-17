@@ -55,6 +55,9 @@ class Settings:
     allow_unauthenticated_access: bool
     allow_open_registration: bool
     demo_mode_enabled: bool
+    admin_emails: frozenset[str]
+    auth_rate_limit_attempts: int
+    auth_rate_limit_window_seconds: int
 
     # Database & connection pooling
     db_url: str
@@ -113,6 +116,15 @@ class Settings:
         return bool(os.getenv("AUTH_SECRET", "").strip() or self.beta_access_token)
 
     @property
+    def user_tokens_enabled(self) -> bool:
+        """Return True if per-user bearer tokens can be issued safely.
+
+        Staging/production require a dedicated AUTH_SECRET: the shared BETA_ACCESS_TOKEN
+        (an invite code handed to testers) is never used to sign user tokens.
+        """
+        return bool(self.auth_secret) or not self.is_production_like
+
+    @property
     def ai_credentials_configured(self) -> bool:
         """Return True if optional external AI coaching credentials are configured."""
         return bool(self.ai_coaching_api_key)
@@ -142,7 +154,10 @@ def load_settings() -> Settings:
     enable_docs = _parse_bool(os.getenv("ENABLE_API_DOCS"), default=default_docs)
 
     beta_token = os.getenv("BETA_ACCESS_TOKEN", "").strip()
-    auth_secret = os.getenv("AUTH_SECRET", "").strip() or beta_token
+    auth_secret = os.getenv("AUTH_SECRET", "").strip()
+    admin_emails = frozenset(
+        e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
+    )
     allow_unauth = _parse_bool(
         os.getenv("ALLOW_UNAUTHENTICATED_ACCESS"),
         default=not is_prod_like,
@@ -220,6 +235,13 @@ def load_settings() -> Settings:
         allow_unauthenticated_access=allow_unauth,
         allow_open_registration=allow_open_reg,
         demo_mode_enabled=demo_mode,
+        admin_emails=admin_emails,
+        auth_rate_limit_attempts=_parse_int(
+            os.getenv("AUTH_RATE_LIMIT_ATTEMPTS"), default=10, minimum=1
+        ),
+        auth_rate_limit_window_seconds=_parse_int(
+            os.getenv("AUTH_RATE_LIMIT_WINDOW_SECONDS"), default=300, minimum=1
+        ),
         db_url=db_url,
         db_pool_min_size=_parse_int(os.getenv("DB_POOL_MIN_SIZE"), default=0, minimum=0),
         db_pool_max_size=_parse_int(os.getenv("DB_POOL_MAX_SIZE"), default=5, minimum=1),

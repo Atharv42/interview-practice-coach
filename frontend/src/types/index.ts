@@ -239,6 +239,7 @@ export interface AuthTokenResponse {
   token_type: string;
   user_id: string;
   email: string;
+  role?: "candidate" | "admin";
   expires_in_seconds: number;
 }
 

@@ -151,6 +151,7 @@ export const App: React.FC = () => {
   };
 
   const handleLockSession = () => {
+    void api.logout();
     clearAuthSession();
     setSelectedSession(null);
     setDemoData(null);
