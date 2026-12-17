@@ -92,7 +92,10 @@ class CoachingEvaluationResponse(BaseModel):
     )
     evaluation_mode: str = Field(
         default="rule_based_beta",
-        description="Evaluation mode: rule_based_beta (no external LLM required)",
+        description=(
+            "rule_based_beta (no LLM used), external_ai_assisted (LLM enrichment applied), "
+            "or rule_based_provider_unavailable (LLM configured but every provider failed)"
+        ),
     )
     ai_credentials_configured: bool = Field(
         default=False,

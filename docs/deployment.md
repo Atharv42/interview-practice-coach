@@ -75,7 +75,7 @@ Measured locally on Python 3.13 (`backend/.venv`):
    - `ALLOW_OPEN_REGISTRATION=false` (requires `BETA_ACCESS_TOKEN` as invite code to create accounts)
    - `ADMIN_EMAILS=<you@example.com>` (accounts promoted to admin on register/login; every promotion is written to `audit_log`)
    - `LOW_MEMORY_MODE=true`, `WHISPER_MODEL_SIZE=tiny`, `WHISPER_CPU_THREADS=1`, `MAX_CONCURRENT_TRANSCRIPTIONS=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`
-   - Optional external free APIs: `TRANSCRIPTION_API_KEY`, `AI_COACHING_API_KEY`
+   - Optional external free APIs: `TRANSCRIPTION_API_KEY`, `GEMINI_API_KEY` (primary LLM), `GROQ_API_KEY` (fallback LLM). See [providers.md](providers.md) for model IDs, retry/fallback policy and quotas.
 
 ---
 

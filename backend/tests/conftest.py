@@ -19,3 +19,20 @@ def _reset_auth_rate_limiter():
     auth_rate_limiter.reset()
     yield
     auth_rate_limiter.reset()
+
+
+_LLM_ENV_KEYS = (
+    "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "AI_COACHING_API_KEY",
+    "OPENAI_API_KEY",
+    "LLM_PRIMARY_PROVIDER",
+    "LLM_FALLBACK_PROVIDER",
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_llm_credentials(monkeypatch):
+    """Never let a developer's real provider keys reach the network during tests."""
+    for key in _LLM_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)

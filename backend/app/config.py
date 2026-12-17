@@ -25,6 +25,16 @@ def _parse_int(value: str | None, default: int, minimum: int = 1) -> int:
         return default
 
 
+def _parse_float(value: str | None, default: float, minimum: float = 0.0) -> float:
+    """Parse float environment variable with lower-bound guard."""
+    if value is None or not value.strip():
+        return default
+    try:
+        return max(minimum, float(value.strip()))
+    except ValueError:
+        return default
+
+
 def _parse_origins(raw: str | None) -> list[str]:
     """Parse comma-separated CORS / WebSocket allowed origins."""
     if not raw or not raw.strip():
@@ -93,6 +103,24 @@ class Settings:
     ai_coaching_base_url: str
     ai_coaching_model: str
 
+    # LLM provider layer (Gemini primary, Groq/OpenAI-compatible fallback)
+    llm_primary_provider: str
+    llm_fallback_provider: str
+    gemini_api_key: str
+    gemini_model: str
+    gemini_base_url: str
+    groq_api_key: str
+    groq_model: str
+    groq_base_url: str
+    llm_timeout_seconds: float
+    llm_max_retries: int
+    llm_backoff_base_seconds: float
+    llm_backoff_max_seconds: float
+    llm_max_prompt_chars: int
+    llm_max_output_tokens: int
+    llm_max_response_chars: int
+    llm_structured_reasks: int
+
     @property
     def is_production_like(self) -> bool:
         """Return True when running in staging or production environments."""
@@ -126,8 +154,8 @@ class Settings:
 
     @property
     def ai_credentials_configured(self) -> bool:
-        """Return True if optional external AI coaching credentials are configured."""
-        return bool(self.ai_coaching_api_key)
+        """Return True if at least one LLM provider (Gemini or Groq) has an API key."""
+        return bool(self.gemini_api_key or self.groq_api_key)
 
     @property
     def external_transcription_configured(self) -> bool:
@@ -206,11 +234,9 @@ def load_settings() -> Settings:
         or "whisper-large-v3-turbo"
     )
 
-    ai_key = (
-        os.getenv("AI_COACHING_API_KEY", "").strip()
-        or os.getenv("OPENAI_API_KEY", "").strip()
-        or os.getenv("GEMINI_API_KEY", "").strip()
-    )
+    # Legacy single-provider settings (OpenAI-compatible endpoint, Groq by default).
+    # GEMINI_API_KEY is no longer folded into this key: it was being sent to Groq.
+    ai_key = os.getenv("AI_COACHING_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip()
     ai_provider = os.getenv("AI_COACHING_PROVIDER", "auto").strip().lower() or "auto"
     ai_base_url = (
         os.getenv("AI_COACHING_BASE_URL", "https://api.groq.com/openai/v1").strip()
@@ -218,6 +244,15 @@ def load_settings() -> Settings:
     )
     ai_model = (
         os.getenv("AI_COACHING_MODEL", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant"
+    )
+
+    # LLM provider layer. Model IDs are config-driven: providers retire models regularly.
+    groq_key = os.getenv("GROQ_API_KEY", "").strip() or ai_key
+    groq_base_url = os.getenv("GROQ_BASE_URL", "").strip() or ai_base_url
+    groq_model = (
+        os.getenv("GROQ_MODEL", "").strip()
+        or os.getenv("AI_COACHING_MODEL", "").strip()
+        or "llama-3.3-70b-versatile"
     )
 
     return Settings(
@@ -276,4 +311,36 @@ def load_settings() -> Settings:
         ai_coaching_api_key=ai_key,
         ai_coaching_base_url=ai_base_url,
         ai_coaching_model=ai_model,
+        llm_primary_provider=os.getenv("LLM_PRIMARY_PROVIDER", "gemini").strip().lower()
+        or "gemini",
+        llm_fallback_provider=os.getenv("LLM_FALLBACK_PROVIDER", "groq").strip().lower(),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        gemini_model=os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.6-flash",
+        gemini_base_url=(
+            os.getenv("GEMINI_BASE_URL", "").strip()
+            or "https://generativelanguage.googleapis.com/v1beta"
+        ),
+        groq_api_key=groq_key,
+        groq_model=groq_model,
+        groq_base_url=groq_base_url,
+        llm_timeout_seconds=_parse_float(
+            os.getenv("LLM_TIMEOUT_SECONDS"), default=20.0, minimum=1.0
+        ),
+        llm_max_retries=_parse_int(os.getenv("LLM_MAX_RETRIES"), default=2, minimum=0),
+        llm_backoff_base_seconds=_parse_float(
+            os.getenv("LLM_BACKOFF_BASE_SECONDS"), default=0.5, minimum=0.0
+        ),
+        llm_backoff_max_seconds=_parse_float(
+            os.getenv("LLM_BACKOFF_MAX_SECONDS"), default=4.0, minimum=0.0
+        ),
+        llm_max_prompt_chars=_parse_int(
+            os.getenv("LLM_MAX_PROMPT_CHARS"), default=24000, minimum=1000
+        ),
+        llm_max_output_tokens=_parse_int(
+            os.getenv("LLM_MAX_OUTPUT_TOKENS"), default=1024, minimum=64
+        ),
+        llm_max_response_chars=_parse_int(
+            os.getenv("LLM_MAX_RESPONSE_CHARS"), default=60000, minimum=1000
+        ),
+        llm_structured_reasks=_parse_int(os.getenv("LLM_STRUCTURED_REASKS"), default=1, minimum=0),
     )

@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -445,6 +445,28 @@ class Database:
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at)")
 
+    def _migration_v4_llm_usage(self, conn: ConnectionAdapter) -> None:
+        """Migration 4: llm_usage metering table (metadata only; no prompts or responses)."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS llm_usage (
+                usage_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                purpose TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                error_type TEXT,
+                status_code INTEGER,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                owner_id TEXT
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at)")
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -472,6 +494,7 @@ class Database:
                     "session_feature_vectors",
                     "users",
                     "audit_log",
+                    "llm_usage",
                 }
                 missing = sorted(required - tables)
                 if missing:
@@ -557,6 +580,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (1, Database._migration_v1_base),
     (2, Database._migration_v2_owner_isolation),
     (3, Database._migration_v3_auth_hardening),
+    (4, Database._migration_v4_llm_usage),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard
