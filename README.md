@@ -64,6 +64,7 @@ An objective, privacy-preserving feedback platform for behavioral and technical 
 
 ```bash
 cd backend
+pip install -r requirements-dev.txt   # runtime + pytest/ruff
 .\.venv\Scripts\python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 - Interactive Swagger API docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)

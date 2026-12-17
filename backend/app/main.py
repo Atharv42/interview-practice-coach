@@ -2,6 +2,8 @@
 
 import logging
 import os
+import re
+import uuid
 from contextlib import asynccontextmanager
 
 # PyAV >= 14 compatibility: faster-whisper calls av.open(..., metadata_errors="ignore"),
@@ -173,8 +175,22 @@ app.add_middleware(
     allow_origins=_initial_settings.allowed_origins,
     allow_credentials=_allow_creds,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Beta-Access-Key"],
+    allow_headers=["Authorization", "Content-Type", "X-Beta-Access-Key", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    """Attach a correlation ID to every response (reuses a safe inbound X-Request-ID)."""
+    inbound = request.headers.get("x-request-id", "")
+    request_id = inbound if _REQUEST_ID_RE.match(inbound) else uuid.uuid4().hex
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 
 @app.exception_handler(RequestValidationError)

@@ -6,7 +6,7 @@ import logging
 import os
 import sqlite3
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -374,21 +374,29 @@ class Database:
             self._schema_initialized = True
 
     def _apply_migrations(self, conn: ConnectionAdapter) -> None:
-        """Apply idempotent schema migrations without losing existing session data."""
-        now_iso = datetime.now(UTC).isoformat()
+        """Apply registered schema migrations in version order, recording each one.
 
-        # Migration 1: Base tables recorded
-        existing_v1 = conn.execute(
-            "SELECT version FROM schema_migrations WHERE version = ?",
-            (1,),
-        ).fetchone()
-        if existing_v1 is None:
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                (1, now_iso),
-            )
+        Every migration in ``MIGRATIONS`` must be idempotent and additive so that it is safe
+        on fresh databases (where the base DDL already created current tables) and on older
+        databases being upgraded. Each version is recorded in ``schema_migrations`` once.
+        """
+        for version, migrate in MIGRATIONS:
+            migrate(self, conn)
+            already = conn.execute(
+                "SELECT version FROM schema_migrations WHERE version = ?",
+                (version,),
+            ).fetchone()
+            if already is None:
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (version, datetime.now(UTC).isoformat()),
+                )
 
-        # Migration 2: Add owner_id column to existing v1 sessions table + owner index + users table
+    def _migration_v1_base(self, conn: ConnectionAdapter) -> None:
+        """Migration 1: base tables (created by the dialect base DDL)."""
+
+    def _migration_v2_owner_isolation(self, conn: ConnectionAdapter) -> None:
+        """Migration 2: add sessions.owner_id to v1 databases and the owner/created index."""
         if self.is_postgres:
             col_row = conn.execute(
                 """
@@ -410,16 +418,6 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_sessions_owner_created "
             "ON sessions(owner_id, created_at)"
         )
-
-        existing_v2 = conn.execute(
-            "SELECT version FROM schema_migrations WHERE version = ?",
-            (CURRENT_SCHEMA_VERSION,),
-        ).fetchone()
-        if existing_v2 is None:
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                (CURRENT_SCHEMA_VERSION, now_iso),
-            )
 
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
@@ -524,6 +522,17 @@ class Database:
             except sqlite3.Error:
                 pass
             self._memory_conn = None
+
+
+# Ordered migration registry. Append new (version, Database method) pairs here and bump
+# CURRENT_SCHEMA_VERSION; never renumber or remove an applied migration.
+MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...] = (
+    (1, Database._migration_v1_base),
+    (2, Database._migration_v2_owner_isolation),
+)
+
+if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard
+    raise RuntimeError("CURRENT_SCHEMA_VERSION must equal the last registered migration.")
 
 
 _db_instance: Database | None = None

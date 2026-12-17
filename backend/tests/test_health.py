@@ -40,3 +40,27 @@ def test_custom_404_handler():
     assert response.status_code == 404
     data = response.json()
     assert data["error"] == "HTTP Error"
+
+
+def test_request_id_generated_when_absent():
+    response = client.get("/health")
+    assert len(response.headers["X-Request-ID"]) == 32
+
+
+def test_request_id_reused_when_safe_and_replaced_when_unsafe():
+    safe = client.get("/health", headers={"X-Request-ID": "abc12345-req"})
+    assert safe.headers["X-Request-ID"] == "abc12345-req"
+    unsafe = client.get("/health", headers={"X-Request-ID": "bad id\r\ninjected"})
+    assert unsafe.headers["X-Request-ID"] != "bad id\r\ninjected"
+    assert len(unsafe.headers["X-Request-ID"]) == 32
+
+
+def test_migration_registry_records_every_version():
+    from app.storage.database import CURRENT_SCHEMA_VERSION, MIGRATIONS, Database
+
+    db = Database(":memory:")
+    with db.connection() as conn:
+        rows = conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+    assert [r["version"] for r in rows] == [v for v, _ in MIGRATIONS]
+    assert db.get_schema_version() == CURRENT_SCHEMA_VERSION
+    db.close()

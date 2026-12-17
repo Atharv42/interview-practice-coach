@@ -60,7 +60,7 @@ Measured locally on Python 3.13 (`backend/.venv`):
 
 ## 4. Render Free Backend Setup
 
-1. Create a **New Web Service** on Render linked to your GitHub repo (or deploy via [render.yaml](file:///c:/Users/user/Desktop/interview-practice-coach/render.yaml)):
+1. Create a **New Web Service** on Render linked to your GitHub repo (or deploy via [render.yaml](../render.yaml)):
    - **Root Directory**: `backend`
    - **Build Command**: `pip install -r requirements.txt`
    - **Start Command**: `python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
@@ -88,7 +88,7 @@ Measured locally on Python 3.13 (`backend/.venv`):
 2. Set **Build Variables** (public values only — **no secrets**, under **Settings → Builds → Build variables** on Workers or **Environment variables** on Pages):
    - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
    - `VITE_WS_BASE_URL=wss://<your-render-service>.onrender.com`
-3. [frontend/public/_redirects](file:///c:/Users/user/Desktop/interview-practice-coach/frontend/public/_redirects) provides SPA routing fallback, and [frontend/public/_headers](file:///c:/Users/user/Desktop/interview-practice-coach/frontend/public/_headers) configures security headers and `Permissions-Policy: camera=(self), microphone=(self)`.
+3. [frontend/public/_redirects](../frontend/public/_redirects) provides SPA routing fallback, and [frontend/public/_headers](../frontend/public/_headers) configures security headers and `Permissions-Policy: camera=(self), microphone=(self)`.
 
 ---
 
