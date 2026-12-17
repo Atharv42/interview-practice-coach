@@ -12,7 +12,7 @@ This guide details the **₹0/month** staging/beta deployment architecture for *
 |  Vite + React SPA                  |                           |  FastAPI + Uvicorn (--workers 1)   |
 |  - VITE_API_BASE_URL               |                           |  - 512 MB RAM, 0.1-0.5 shared vCPU |
 |  - VITE_WS_BASE_URL                |                           |  - Ephemeral disk (/tmp uploads)   |
-|  - _redirects SPA + _headers       |                           |  - Local tiny Whisper or Groq API  |
+|  - SPA fallback + _headers         |                           |  - Local tiny Whisper or Groq API  |
 +------------------------------------+                           +-----------------+------------------+
                                                                                    |
                                                                     PostgreSQL SSL | (psycopg_pool)
@@ -90,7 +90,7 @@ Measured locally on Python 3.13 (`backend/.venv`):
 2. Set **Build Variables** (public values only — **no secrets**, under **Settings → Builds → Build variables** on Workers or **Environment variables** on Pages):
    - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
    - `VITE_WS_BASE_URL=wss://<your-render-service>.onrender.com`
-3. [frontend/public/_redirects](../frontend/public/_redirects) provides SPA routing fallback, and [frontend/public/_headers](../frontend/public/_headers) configures security headers and `Permissions-Policy: camera=(self), microphone=(self)`.
+3. SPA routing fallback comes from `not_found_handling` in frontend/wrangler.jsonc (Workers) or the default index.html fallback (Pages). Do not add a `_redirects` file with `/* /index.html 200`: Workers rejects it as an infinite loop (error 100324). [frontend/public/_headers](../frontend/public/_headers) configures security headers and `Permissions-Policy: camera=(self), microphone=(self)`.
 
 ---
 
