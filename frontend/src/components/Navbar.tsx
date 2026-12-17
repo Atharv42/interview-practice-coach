@@ -1,7 +1,7 @@
 import React from "react";
-import { Mic, Layers, History, TrendingUp, ShieldCheck, Activity, Lock, MessageSquareText } from "lucide-react";
+import { Mic, Layers, History, TrendingUp, ShieldCheck, Activity, Lock, MessageSquareText, User } from "lucide-react";
 
-export type AppTab = "studio" | "mock" | "interview" | "history" | "analytics";
+export type AppTab = "studio" | "mock" | "interview" | "profile" | "history" | "analytics";
 
 interface NavbarProps {
   activeTab: AppTab;
@@ -57,6 +57,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <MessageSquareText size={18} />
             <span>Text Interview</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-button ${activeTab === "profile" ? "active" : ""}`}
+            onClick={() => setActiveTab("profile")}
+          >
+            <User size={18} />
+            <span>Profile &amp; Resume</span>
           </button>
 
           <button

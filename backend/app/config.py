@@ -126,6 +126,13 @@ class Settings:
     job_worker_poll_seconds: float
     evaluation_kick_inline: bool
 
+    # Resume & job context (WP4)
+    resume_max_upload_mb: int
+    resume_max_pages: int
+    resume_max_text_chars: int
+    resume_uploads_per_hour: int
+    jd_max_chars: int
+
     @property
     def is_production_like(self) -> bool:
         """Return True when running in staging or production environments."""
@@ -353,4 +360,13 @@ def load_settings() -> Settings:
             os.getenv("JOB_WORKER_POLL_SECONDS"), default=3.0, minimum=0.5
         ),
         evaluation_kick_inline=_parse_bool(os.getenv("EVALUATION_KICK_INLINE"), default=True),
+        resume_max_upload_mb=_parse_int(os.getenv("RESUME_MAX_UPLOAD_MB"), default=5, minimum=1),
+        resume_max_pages=_parse_int(os.getenv("RESUME_MAX_PAGES"), default=10, minimum=1),
+        resume_max_text_chars=_parse_int(
+            os.getenv("RESUME_MAX_TEXT_CHARS"), default=50000, minimum=2000
+        ),
+        resume_uploads_per_hour=_parse_int(
+            os.getenv("RESUME_UPLOADS_PER_HOUR"), default=20, minimum=1
+        ),
+        jd_max_chars=_parse_int(os.getenv("JD_MAX_CHARS"), default=20000, minimum=1000),
     )

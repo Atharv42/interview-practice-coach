@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -564,6 +564,81 @@ class Database:
         for statement in statements:
             conn.execute(statement)
 
+    def _migration_v6_job_context_resume(self, conn: ConnectionAdapter) -> None:
+        """Migration 6: job contexts, resumes (text only, no file), resume fields, profiles."""
+        statements = [
+            """
+            CREATE TABLE IF NOT EXISTS job_contexts (
+                job_context_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                role_title TEXT NOT NULL,
+                company_name TEXT,
+                seniority TEXT,
+                jd_text TEXT,
+                company_notes TEXT,
+                parsed_json TEXT NOT NULL DEFAULT '{}',
+                parse_method TEXT NOT NULL DEFAULT 'none',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_job_contexts_owner "
+            "ON job_contexts(owner_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS resumes (
+                resume_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                page_count INTEGER,
+                status TEXT NOT NULL,
+                error_code TEXT,
+                extracted_text TEXT,
+                text_truncated INTEGER NOT NULL DEFAULT 0,
+                parse_method TEXT NOT NULL DEFAULT 'deterministic',
+                warnings_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_resumes_owner ON resumes(owner_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS resume_fields (
+                field_id TEXT PRIMARY KEY,
+                resume_id TEXT NOT NULL REFERENCES resumes(resume_id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                section TEXT NOT NULL,
+                field_key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                provenance TEXT NOT NULL,
+                confidence REAL,
+                position INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE (resume_id, section, field_key)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS candidate_profiles (
+                owner_id TEXT PRIMARY KEY,
+                display_name TEXT,
+                target_role TEXT,
+                years_experience REAL,
+                skills_json TEXT NOT NULL DEFAULT '[]',
+                default_resume_id TEXT,
+                default_job_context_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ]
+        for statement in statements:
+            conn.execute(statement)
+        for column in ("job_context_id", "resume_id"):
+            if not self._has_column(conn, "interviews", column):
+                conn.execute(f"ALTER TABLE interviews ADD COLUMN {column} TEXT")
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -597,6 +672,10 @@ class Database:
                     "answers",
                     "evaluations",
                     "jobs",
+                    "job_contexts",
+                    "resumes",
+                    "resume_fields",
+                    "candidate_profiles",
                 }
                 missing = sorted(required - tables)
                 if missing:
@@ -684,6 +763,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (3, Database._migration_v3_auth_hardening),
     (4, Database._migration_v4_llm_usage),
     (5, Database._migration_v5_interview_core),
+    (6, Database._migration_v6_job_context_resume),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard

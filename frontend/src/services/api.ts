@@ -28,6 +28,13 @@ import {
   InterviewEvaluation,
   InterviewListResponse,
   SubmitAnswerResponse,
+  CandidateProfile,
+  FieldCorrection,
+  JobContext,
+  JobContextInput,
+  ProfileUpdate,
+  ResumeDetail,
+  ResumeSummary,
 } from "../types";
 
 const BETA_TOKEN_STORAGE_KEY = "ipc_beta_access_token";
@@ -547,6 +554,94 @@ export const api = {
       { method: "POST", headers: buildAuthHeaders() }
     );
     return handleResponse<InterviewEvaluation>(res);
+  },
+
+  // -------------------------------------------------------------------------
+  // v2 job context, resumes, profile (WP4)
+  // -------------------------------------------------------------------------
+
+  async listJobContexts(): Promise<JobContext[]> {
+    const res = await fetch(`${API_BASE}/api/v2/job-contexts`, { headers: buildAuthHeaders() });
+    return (await handleResponse<{ job_contexts: JobContext[] }>(res)).job_contexts;
+  },
+
+  async createJobContext(payload: JobContextInput): Promise<JobContext> {
+    const res = await fetch(`${API_BASE}/api/v2/job-contexts`, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<JobContext>(res);
+  },
+
+  async deleteJobContext(jobContextId: string): Promise<void> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/job-contexts/${encodeURIComponent(jobContextId)}`,
+      { method: "DELETE", headers: buildAuthHeaders() }
+    );
+    if (!res.ok) await handleResponse<unknown>(res);
+  },
+
+  async listResumes(): Promise<ResumeSummary[]> {
+    const res = await fetch(`${API_BASE}/api/v2/resumes`, { headers: buildAuthHeaders() });
+    return (await handleResponse<{ resumes: ResumeSummary[] }>(res)).resumes;
+  },
+
+  async uploadResume(file: File, useAi: boolean): Promise<ResumeDetail> {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await fetch(`${API_BASE}/api/v2/resumes?use_ai=${useAi ? "true" : "false"}`, {
+      method: "POST",
+      headers: buildAuthHeaders(),
+      body: formData,
+    });
+    return handleResponse<ResumeDetail>(res);
+  },
+
+  async getResume(resumeId: string): Promise<ResumeDetail> {
+    const res = await fetch(`${API_BASE}/api/v2/resumes/${encodeURIComponent(resumeId)}`, {
+      headers: buildAuthHeaders(),
+    });
+    return handleResponse<ResumeDetail>(res);
+  },
+
+  async correctResume(resumeId: string, corrections: FieldCorrection[]): Promise<ResumeDetail> {
+    const res = await fetch(`${API_BASE}/api/v2/resumes/${encodeURIComponent(resumeId)}/fields`, {
+      method: "PATCH",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ corrections }),
+    });
+    return handleResponse<ResumeDetail>(res);
+  },
+
+  async reparseResume(resumeId: string, useAi: boolean): Promise<ResumeDetail> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/resumes/${encodeURIComponent(resumeId)}/reparse?use_ai=${useAi ? "true" : "false"}`,
+      { method: "POST", headers: buildAuthHeaders() }
+    );
+    return handleResponse<ResumeDetail>(res);
+  },
+
+  async deleteResume(resumeId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/api/v2/resumes/${encodeURIComponent(resumeId)}`, {
+      method: "DELETE",
+      headers: buildAuthHeaders(),
+    });
+    if (!res.ok) await handleResponse<unknown>(res);
+  },
+
+  async getProfile(): Promise<CandidateProfile> {
+    const res = await fetch(`${API_BASE}/api/v2/profile`, { headers: buildAuthHeaders() });
+    return handleResponse<CandidateProfile>(res);
+  },
+
+  async updateProfile(payload: ProfileUpdate): Promise<CandidateProfile> {
+    const res = await fetch(`${API_BASE}/api/v2/profile`, {
+      method: "PATCH",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CandidateProfile>(res);
   },
 };
 

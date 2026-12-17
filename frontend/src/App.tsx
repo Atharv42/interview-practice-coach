@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { AlertCircle, Lock, ShieldAlert, Loader2, Eye, RefreshCw, Sparkles } from "lucide-react";
 import { Navbar, AppTab } from "./components/Navbar";
 import { InterviewRunner } from "./components/InterviewRunner";
+import { CandidateSetup } from "./components/CandidateSetup";
 import { RecordingStudio } from "./components/RecordingStudio";
 import { MockInterviewStudio } from "./components/MockInterviewStudio";
 import { SessionDetailView } from "./components/SessionDetailView";
@@ -513,6 +514,8 @@ export const App: React.FC = () => {
           <MockInterviewStudio onSelectSession={handleSelectSession} />
         ) : activeTab === "interview" ? (
           <InterviewRunner />
+        ) : activeTab === "profile" ? (
+          <CandidateSetup />
         ) : activeTab === "history" ? (
           <SessionHistory
             onSelectSession={handleSelectSession}
