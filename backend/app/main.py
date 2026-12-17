@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.admin import router as admin_router
 from app.api.analytics import router as analytics_router
 from app.api.audio import router as audio_router
 from app.api.auth import router as auth_router
@@ -214,6 +215,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
             "detail": exc.detail,
             "context": {"status_code": exc.status_code},
         },
+        headers=getattr(exc, "headers", None),
     )
 
 
@@ -257,6 +259,7 @@ app.include_router(sessions_router, prefix="/api/v1", dependencies=_beta_deps)
 app.include_router(streaming_router, prefix="/api/v1")
 app.include_router(coaching_router, prefix="/api/v1", dependencies=_beta_deps)
 app.include_router(questions_router, prefix="/api/v1", dependencies=_beta_deps)
+app.include_router(admin_router, prefix="/api/v1")
 
 
 @app.get("/", response_model=RootResponse, summary="API Root")

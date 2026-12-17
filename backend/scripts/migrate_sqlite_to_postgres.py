@@ -40,6 +40,7 @@ def migrate_sqlite_to_target(
         "audio_metrics": 0,
         "visual_metrics": 0,
         "session_feature_vectors": 0,
+        "audit_log": 0,
     }
 
     try:
@@ -74,7 +75,14 @@ def migrate_sqlite_to_target(
             else []
         )
 
+        audit_rows = (
+            [dict(r) for r in src.execute("SELECT * FROM audit_log").fetchall()]
+            if "audit_log" in src_tables
+            else []
+        )
+
         counts["users"] = len(users)
+        counts["audit_log"] = len(audit_rows)
         counts["sessions"] = len(sessions)
         counts["audio_metrics"] = len(audio_rows)
         counts["visual_metrics"] = len(visual_rows)
@@ -87,11 +95,20 @@ def migrate_sqlite_to_target(
             for u in users:
                 conn.execute(
                     """
-                    INSERT INTO users (user_id, email, password_hash, created_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO users (
+                        user_id, email, password_hash, created_at, role, status, token_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (user_id) DO NOTHING
                     """,
-                    (u["user_id"], u["email"], u["password_hash"], u["created_at"]),
+                    (
+                        u["user_id"],
+                        u["email"],
+                        u["password_hash"],
+                        u["created_at"],
+                        u.get("role") or "candidate",
+                        u.get("status") or "active",
+                        int(u.get("token_version") or 0),
+                    ),
                 )
 
             for s in sessions:
@@ -205,6 +222,25 @@ def migrate_sqlite_to_target(
                         fv.get("centered_gaze_ratio", 0.0),
                         fv.get("head_stability_score", 0.0),
                         fv.get("hand_gestures_per_minute", 0.0),
+                    ),
+                )
+
+            for row in audit_rows:
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (
+                        audit_id, actor_id, action, target_type, target_id, detail_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (audit_id) DO NOTHING
+                    """,
+                    (
+                        row["audit_id"],
+                        row["actor_id"],
+                        row["action"],
+                        row.get("target_type"),
+                        row.get("target_id"),
+                        row.get("detail_json") or "{}",
+                        row["created_at"],
                     ),
                 )
 

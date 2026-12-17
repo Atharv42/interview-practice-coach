@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.config import load_settings
+from app.rate_limit import auth_rate_limiter
 from app.security import (
+    Principal,
     _extract_bearer_or_key,
     create_access_token,
-    get_current_owner,
+    get_current_principal,
     hash_password,
     resolve_owner_from_credentials,
     verify_beta_key,
     verify_password,
 )
 from app.storage.database import is_postgres_url
-from app.storage.user_repository import UserAlreadyExistsError, UserRepository
+from app.storage.user_repository import (
+    AuditRepository,
+    UserAlreadyExistsError,
+    UserRecord,
+    UserRepository,
+)
 
 router = APIRouter(prefix="/auth", tags=["Access Control"])
 
@@ -70,7 +77,22 @@ class AuthTokenResponse(BaseModel):
     token_type: str = "bearer"
     user_id: str
     email: str
+    role: str = "candidate"
     expires_in_seconds: int
+
+
+class LogoutResponse(BaseModel):
+    """Result of a logout (token revocation) request."""
+
+    revoked: bool
+    message: str
+
+
+class ChangePasswordRequest(BaseModel):
+    """Payload to change the signed-in user's password."""
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class AccessVerifyResponse(BaseModel):
@@ -120,12 +142,62 @@ def get_access_status() -> AccessStatusResponse:
         auth_required=cfg.auth_required,
         access_configured=access_configured,
         multi_user_isolation=True,
-        registration_enabled=True,
+        registration_enabled=cfg.user_tokens_enabled,
         invite_code_required=invite_required,
         demo_mode_enabled=cfg.demo_mode_enabled,
         database_backend=db_backend,
         transcription_mode=tx_mode,
         notice=notice,
+    )
+
+
+def _require_user_tokens(cfg) -> None:
+    """Refuse to issue user tokens when the server cannot sign them safely."""
+    if (
+        cfg.is_production_like
+        and not cfg.auth_secret_explicit
+        and not cfg.allow_unauthenticated_access
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication secrets are not configured on the server.",
+        )
+    if not cfg.user_tokens_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "User accounts require AUTH_SECRET in staging/production. "
+                "BETA_ACCESS_TOKEN is not used to sign user tokens."
+            ),
+        )
+
+
+def _enforce_rate_limit(request: Request, scope: str, email: str) -> None:
+    """Throttle credential attempts per client IP and per email address."""
+    cfg = load_settings()
+    client_ip = request.client.host if request.client else "unknown"
+    for key in (f"{scope}:ip:{client_ip}", f"{scope}:email:{email.strip().lower()}"):
+        allowed, retry_after = auth_rate_limiter.hit(
+            key, cfg.auth_rate_limit_attempts, cfg.auth_rate_limit_window_seconds
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Please wait before trying again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+def _issue_token(user: UserRecord, cfg) -> AuthTokenResponse:
+    token = create_access_token(
+        user.user_id, user.email, cfg, role=user.role, token_version=user.token_version
+    )
+    return AuthTokenResponse(
+        access_token=token,
+        user_id=user.user_id,
+        email=user.email,
+        role=user.role,
+        expires_in_seconds=cfg.auth_token_ttl_seconds,
     )
 
 
@@ -137,19 +209,13 @@ def get_access_status() -> AccessStatusResponse:
 )
 def register_user(
     payload: RegisterRequest,
+    request: Request,
     user_repo: UserRepository = Depends(get_user_repo),
 ) -> AuthTokenResponse:
     """Create a beta account isolated by owner_id, gated by BETA_ACCESS_TOKEN when set."""
     cfg = load_settings()
-    if (
-        cfg.is_production_like
-        and not cfg.auth_secret_explicit
-        and not cfg.allow_unauthenticated_access
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication secrets are not configured on the server.",
-        )
+    _require_user_tokens(cfg)
+    _enforce_rate_limit(request, "register", payload.email)
 
     if cfg.beta_access_token and not cfg.allow_open_registration:
         if not verify_beta_key(payload.invite_code, cfg):
@@ -165,39 +231,38 @@ def register_user(
             detail="Please enter a valid email address.",
         )
 
+    role = "admin" if email in cfg.admin_emails else "candidate"
     try:
-        user = user_repo.create_user(email=email, password_hash=hash_password(payload.password))
+        user = user_repo.create_user(
+            email=email, password_hash=hash_password(payload.password), role=role
+        )
     except UserAlreadyExistsError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
         ) from exc
 
-    token = create_access_token(user.user_id, user.email, cfg)
-    return AuthTokenResponse(
-        access_token=token,
-        user_id=user.user_id,
-        email=user.email,
-        expires_in_seconds=cfg.auth_token_ttl_seconds,
-    )
+    if role == "admin":
+        AuditRepository(user_repo.db).record(
+            actor_id="system",
+            action="user.role_bootstrap",
+            target_type="user",
+            target_id=user.user_id,
+            detail={"role": "admin", "source": "ADMIN_EMAILS"},
+        )
+    return _issue_token(user, cfg)
 
 
 @router.post("/login", response_model=AuthTokenResponse, summary="Sign in to beta account")
 def login_user(
     payload: LoginRequest,
+    request: Request,
     user_repo: UserRepository = Depends(get_user_repo),
 ) -> AuthTokenResponse:
     """Authenticate email/password and return a signed bearer token."""
     cfg = load_settings()
-    if (
-        cfg.is_production_like
-        and not cfg.auth_secret_explicit
-        and not cfg.allow_unauthenticated_access
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication secrets are not configured on the server.",
-        )
+    _require_user_tokens(cfg)
+    _enforce_rate_limit(request, "login", payload.email)
 
     user = user_repo.get_user_by_email(payload.email)
     if not user or not verify_password(payload.password, user.password_hash):
@@ -205,14 +270,75 @@ def login_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
+    if not user.is_active:
+        # Same message as bad credentials: do not reveal account state to the caller.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
 
-    token = create_access_token(user.user_id, user.email, cfg)
-    return AuthTokenResponse(
-        access_token=token,
-        user_id=user.user_id,
-        email=user.email,
-        expires_in_seconds=cfg.auth_token_ttl_seconds,
-    )
+    if user.email in cfg.admin_emails and not user.is_admin:
+        promoted = user_repo.set_role(user.user_id, "admin")
+        if promoted:
+            AuditRepository(user_repo.db).record(
+                actor_id="system",
+                action="user.role_bootstrap",
+                target_type="user",
+                target_id=user.user_id,
+                detail={"role": "admin", "source": "ADMIN_EMAILS"},
+            )
+            user = promoted
+
+    return _issue_token(user, cfg)
+
+
+@router.post(
+    "/logout",
+    response_model=LogoutResponse,
+    summary="Sign out by revoking every token issued to this account",
+)
+def logout_user(
+    principal: Principal = Depends(get_current_principal),
+    user_repo: UserRepository = Depends(get_user_repo),
+) -> LogoutResponse:
+    """Revoke all outstanding tokens for the caller (stateless tokens are version-bound)."""
+    if not principal.user_id:
+        return LogoutResponse(revoked=False, message="No user account token to revoke.")
+    user_repo.revoke_tokens(principal.user_id)
+    return LogoutResponse(revoked=True, message="Signed out. All sessions for this account ended.")
+
+
+@router.post(
+    "/change-password",
+    response_model=AuthTokenResponse,
+    summary="Change password; revokes all other sessions and returns a fresh token",
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    user_repo: UserRepository = Depends(get_user_repo),
+) -> AuthTokenResponse:
+    """Verify the current password, store the new hash, and rotate the token version."""
+    cfg = load_settings()
+    if not principal.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password change requires a signed-in user account.",
+        )
+    user = user_repo.get_user_by_id(principal.user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account not found.")
+    _enforce_rate_limit(request, "change_password", user.email)
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect.",
+        )
+    updated = user_repo.update_password(user.user_id, hash_password(payload.new_password))
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account not found.")
+    return _issue_token(updated, cfg)
 
 
 @router.post("/verify", response_model=AccessVerifyResponse, summary="Verify bearer or beta token")
@@ -250,6 +376,6 @@ def verify_access(
 
 
 @router.get("/me", summary="Get current authenticated workspace identity")
-def get_me(owner_id: str = Depends(get_current_owner)) -> dict[str, str]:
-    """Return resolved isolated owner_id for the active token."""
-    return {"owner_id": owner_id}
+def get_me(principal: Principal = Depends(get_current_principal)) -> dict[str, str | None]:
+    """Return the resolved isolated owner_id and role for the active token."""
+    return {"owner_id": principal.owner_id, "role": principal.role, "user_id": principal.user_id}

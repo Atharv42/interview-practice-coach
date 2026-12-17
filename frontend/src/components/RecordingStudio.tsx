@@ -268,6 +268,10 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
             wsRef.current = ws;
 
             ws.onopen = () => {
+              const authMessage = api.getWebSocketAuthMessage();
+              if (authMessage) {
+                ws.send(authMessage);
+              }
               ws.send(
                 JSON.stringify({
                   type: "stream_start",

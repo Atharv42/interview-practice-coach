@@ -8,8 +8,9 @@ import hmac
 import json
 import secrets
 import time
+from dataclasses import dataclass
 
-from fastapi import Header, HTTPException, WebSocket, status
+from fastapi import Depends, Header, HTTPException, WebSocket, status
 
 from app.config import Settings, load_settings
 
@@ -17,7 +18,12 @@ _EPHEMERAL_DEV_SECRET = secrets.token_hex(32)
 
 
 def _signing_secret(cfg: Settings) -> str:
-    """Resolve HMAC token signing secret without silently reusing weak literals in prod."""
+    """Resolve the HMAC signing secret (AUTH_SECRET only; never the shared beta token).
+
+    Without AUTH_SECRET a per-process random secret is used, which is acceptable only in
+    development (tokens stop working on restart). Staging/production refuse to issue user
+    tokens without AUTH_SECRET (see ``Settings.user_tokens_enabled``).
+    """
     if cfg.auth_secret:
         return cfg.auth_secret
     return _EPHEMERAL_DEV_SECRET
@@ -60,13 +66,21 @@ def create_access_token(
     user_id: str,
     email: str,
     settings: Settings | None = None,
+    role: str = "candidate",
+    token_version: int = 0,
 ) -> str:
-    """Issue a signed HMAC-SHA256 bearer token bound to user_id."""
+    """Issue a signed HMAC-SHA256 bearer token bound to user_id and its token_version.
+
+    ``tv`` lets the server revoke every outstanding token for a user (logout, password
+    change, disable, role change) by incrementing ``users.token_version``.
+    """
     cfg = settings or load_settings()
     now = int(time.time())
     payload = {
         "sub": user_id,
         "email": email,
+        "role": role,
+        "tv": int(token_version),
         "iat": now,
         "exp": now + cfg.auth_token_ttl_seconds,
     }
@@ -125,6 +139,61 @@ def verify_beta_key(candidate: str | None, settings: Settings | None = None) -> 
     return hmac.compare_digest(candidate.encode("utf-8"), cfg.beta_access_token.encode("utf-8"))
 
 
+@dataclass(frozen=True)
+class Principal:
+    """Authenticated caller: owner workspace plus role."""
+
+    owner_id: str
+    role: str = "candidate"
+    user_id: str | None = None
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+def _load_user(user_id: str):
+    from app.storage.user_repository import UserRepository
+
+    return UserRepository().get_user_by_id(user_id)
+
+
+def resolve_user_token(bearer: str, settings: Settings | None = None) -> Principal | None:
+    """Validate a user bearer token against signature, expiry, and live account state."""
+    cfg = settings or load_settings()
+    if not cfg.user_tokens_enabled:
+        return None
+    payload = decode_access_token(bearer, cfg)
+    if not payload or not isinstance(payload.get("sub"), str):
+        return None
+    user = _load_user(str(payload["sub"]))
+    if user is None or not user.is_active:
+        return None
+    if int(payload.get("tv", 0)) != user.token_version:
+        return None
+    return Principal(owner_id=user.user_id, role=user.role, user_id=user.user_id)
+
+
+def resolve_principal_from_credentials(
+    bearer: str | None,
+    beta_key: str | None,
+    settings: Settings | None = None,
+) -> Principal | None:
+    """Resolve the authenticated principal from a user token or the shared beta token."""
+    cfg = settings or load_settings()
+
+    if bearer:
+        principal = resolve_user_token(bearer, cfg)
+        if principal:
+            return principal
+
+    candidate_key = beta_key or bearer
+    if candidate_key and verify_beta_key(candidate_key, cfg):
+        return Principal(owner_id="beta_admin")
+
+    return None
+
+
 def resolve_owner_from_credentials(
     bearer: str | None,
     beta_key: str | None,
@@ -133,11 +202,11 @@ def resolve_owner_from_credentials(
     """Resolve authenticated owner_id from signed user token or shared beta token."""
     cfg = settings or load_settings()
 
-    # 1. Signed user JWT/HMAC token -> isolated per user_id
+    # 1. Signed user HMAC token -> isolated per user_id (checked against live account state)
     if bearer:
-        payload = decode_access_token(bearer, cfg)
-        if payload and isinstance(payload.get("sub"), str):
-            return str(payload["sub"])
+        principal = resolve_user_token(bearer, cfg)
+        if principal:
+            return principal.owner_id
 
     # 2. Shared beta token (if configured) -> isolated 'beta_admin' workspace
     candidate_key = beta_key or bearer
@@ -180,6 +249,30 @@ def get_current_owner(
         detail="Authentication required. Sign in or provide a valid beta access token.",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def get_current_principal(
+    authorization: str | None = Header(default=None),
+    x_beta_access_key: str | None = Header(default=None),
+) -> Principal:
+    """FastAPI dependency returning the authenticated principal (owner + role)."""
+    cfg = load_settings()
+    bearer, beta_key = _extract_bearer_or_key(authorization, x_beta_access_key)
+    principal = resolve_principal_from_credentials(bearer, beta_key, cfg)
+    if principal:
+        return principal
+    owner = get_current_owner(authorization=authorization, x_beta_access_key=x_beta_access_key)
+    return Principal(owner_id=owner)
+
+
+def require_admin(principal: Principal = Depends(get_current_principal)) -> Principal:
+    """FastAPI dependency allowing only authenticated users with the admin role."""
+    if not principal.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator role required.",
+        )
+    return principal
 
 
 def require_beta_access(
@@ -229,3 +322,25 @@ def verify_websocket_access(
         return False, "AUTH_SECRET or BETA_ACCESS_TOKEN is not configured.", ""
 
     return False, "Valid user session or staging beta token is required.", ""
+
+
+WS_AUTH_TIMEOUT_SECONDS = 5.0
+WS_REQUIRED_MESSAGE = "Valid user session or staging beta token is required."
+
+
+def websocket_wants_message_auth(websocket: WebSocket) -> bool:
+    """Return True if the client asked to send credentials in its first message.
+
+    Browsers cannot set Authorization headers on WebSocket upgrades. Sending the token as the
+    first frame (``?auth=message``) keeps it out of URLs, proxy logs and access logs; the
+    legacy ``?token=`` query parameter remains accepted for backward compatibility.
+    """
+    return (websocket.query_params.get("auth") or "").strip().lower() == "message"
+
+
+def resolve_websocket_message_token(token: object, settings: Settings | None = None) -> str | None:
+    """Resolve owner_id from a token delivered in a WebSocket ``auth`` message."""
+    if not isinstance(token, str) or not token.strip():
+        return None
+    value = token.strip()
+    return resolve_owner_from_credentials(value, value, settings)

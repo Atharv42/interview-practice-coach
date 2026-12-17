@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -395,29 +395,55 @@ class Database:
     def _migration_v1_base(self, conn: ConnectionAdapter) -> None:
         """Migration 1: base tables (created by the dialect base DDL)."""
 
-    def _migration_v2_owner_isolation(self, conn: ConnectionAdapter) -> None:
-        """Migration 2: add sessions.owner_id to v1 databases and the owner/created index."""
+    def _has_column(self, conn: ConnectionAdapter, table: str, column: str) -> bool:
+        """Return True if ``table`` already has ``column`` (SQLite or PostgreSQL)."""
         if self.is_postgres:
-            col_row = conn.execute(
+            row = conn.execute(
                 """
                 SELECT column_name FROM information_schema.columns
-                WHERE table_schema = 'public'
-                  AND table_name = 'sessions'
-                  AND column_name = 'owner_id'
-                """
+                WHERE table_schema = 'public' AND table_name = ? AND column_name = ?
+                """,
+                (table, column),
             ).fetchone()
-            has_owner_col = col_row is not None
-        else:
-            cols = conn.execute("PRAGMA table_info(sessions)").fetchall()
-            has_owner_col = any(c["name"] == "owner_id" for c in cols)
+            return row is not None
+        cols = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return any(c["name"] == column for c in cols)
 
-        if not has_owner_col:
+    def _migration_v2_owner_isolation(self, conn: ConnectionAdapter) -> None:
+        """Migration 2: add sessions.owner_id to v1 databases and the owner/created index."""
+        if not self._has_column(conn, "sessions", "owner_id"):
             conn.execute("ALTER TABLE sessions ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_owner_created "
             "ON sessions(owner_id, created_at)"
         )
+
+    def _migration_v3_auth_hardening(self, conn: ConnectionAdapter) -> None:
+        """Migration 3: user role/status/token_version columns and the audit_log table."""
+        user_columns = {
+            "role": "TEXT NOT NULL DEFAULT 'candidate'",
+            "status": "TEXT NOT NULL DEFAULT 'active'",
+            "token_version": "INTEGER NOT NULL DEFAULT 0",
+        }
+        for column, ddl in user_columns.items():
+            if not self._has_column(conn, "users", column):
+                conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_log (
+                audit_id TEXT PRIMARY KEY,
+                actor_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_type TEXT,
+                target_id TEXT,
+                detail_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at)")
 
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
@@ -445,6 +471,7 @@ class Database:
                     "visual_metrics",
                     "session_feature_vectors",
                     "users",
+                    "audit_log",
                 }
                 missing = sorted(required - tables)
                 if missing:
@@ -529,6 +556,7 @@ class Database:
 MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...] = (
     (1, Database._migration_v1_base),
     (2, Database._migration_v2_owner_isolation),
+    (3, Database._migration_v3_auth_hardening),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard
