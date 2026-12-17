@@ -284,7 +284,7 @@ def test_usage_rows_store_metadata_only(tmp_path):
     assert "SECRET ANSWER" not in flat and "candidate PII" not in flat
     summary = {(s["provider"], s["outcome"]): s for s in usage.summary()}
     assert summary[("gemini", "success")]["calls"] == 1
-    assert db.get_schema_version() == CURRENT_SCHEMA_VERSION == 4
+    assert db.get_schema_version() == CURRENT_SCHEMA_VERSION >= 4
     db.close()
 
 

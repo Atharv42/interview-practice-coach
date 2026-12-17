@@ -1,5 +1,6 @@
 """Main FastAPI application entrypoint for Interview Practice Coach."""
 
+import asyncio
 import logging
 import os
 import re
@@ -35,11 +36,13 @@ from app.api.auth import router as auth_router
 from app.api.coaching import router as coaching_router
 from app.api.demo import router as demo_router
 from app.api.health import router as health_router
+from app.api.interviews import router as interviews_router
 from app.api.questions import router as questions_router
 from app.api.sessions import router as sessions_router
 from app.api.streaming import router as streaming_router
 from app.api.visual import router as visual_router
 from app.config import load_settings
+from app.interview.jobs import job_worker_loop
 from app.models.schemas import RootResponse
 from app.pipeline.audio_transcriber import AudioTranscriber
 from app.security import get_current_owner
@@ -149,7 +152,22 @@ async def lifespan(fastapi_app: FastAPI):
         except Exception as exc:
             logger.warning("Optional Whisper preload failed (will retry lazily): %s", exc)
 
+    # 6. Background job worker (evaluations). Single in-process worker; jobs persist in the DB.
+    worker_stop = asyncio.Event()
+    worker_task: asyncio.Task | None = None
+    if settings.job_worker_enabled:
+        worker_task = asyncio.create_task(
+            job_worker_loop(settings.job_worker_poll_seconds, worker_stop)
+        )
+
     yield
+
+    if worker_task is not None:
+        worker_stop.set()
+        try:
+            await asyncio.wait_for(worker_task, timeout=10)
+        except (TimeoutError, asyncio.CancelledError):  # pragma: no cover
+            worker_task.cancel()
 
     logger.info("Shutting down %s; sweeping temp uploads and closing database.", APP_TITLE)
     _sweep_stale_temp_uploads(settings.upload_temp_dir)
@@ -176,7 +194,13 @@ app.add_middleware(
     allow_origins=_initial_settings.allowed_origins,
     allow_credentials=_allow_creds,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Beta-Access-Key", "X-Request-ID"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Beta-Access-Key",
+        "X-Request-ID",
+        "Idempotency-Key",
+    ],
     expose_headers=["X-Request-ID"],
 )
 
@@ -260,6 +284,7 @@ app.include_router(streaming_router, prefix="/api/v1")
 app.include_router(coaching_router, prefix="/api/v1", dependencies=_beta_deps)
 app.include_router(questions_router, prefix="/api/v1", dependencies=_beta_deps)
 app.include_router(admin_router, prefix="/api/v1")
+app.include_router(interviews_router, prefix="/api/v2", dependencies=_beta_deps)
 
 
 @app.get("/", response_model=RootResponse, summary="API Root")

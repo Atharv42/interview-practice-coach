@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -467,6 +467,103 @@ class Database:
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at)")
 
+    def _migration_v5_interview_core(self, conn: ConnectionAdapter) -> None:
+        """Migration 5: interview domain tables (interviews, turns, answers, evaluations, jobs)."""
+        statements = [
+            """
+            CREATE TABLE IF NOT EXISTS interviews (
+                interview_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'draft',
+                mode TEXT NOT NULL DEFAULT 'text',
+                role_title TEXT NOT NULL,
+                interview_type TEXT NOT NULL,
+                difficulty TEXT,
+                planned_question_count INTEGER NOT NULL,
+                current_turn_index INTEGER NOT NULL DEFAULT -1,
+                version INTEGER NOT NULL DEFAULT 0,
+                plan_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                started_at TEXT,
+                ended_at TEXT
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_interviews_owner_created "
+            "ON interviews(owner_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS interview_turns (
+                turn_id TEXT PRIMARY KEY,
+                interview_id TEXT NOT NULL REFERENCES interviews(interview_id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                turn_index INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'asked',
+                question_id TEXT,
+                question_text TEXT NOT NULL,
+                question_category TEXT,
+                difficulty TEXT,
+                provenance TEXT NOT NULL,
+                asked_at TEXT NOT NULL,
+                answered_at TEXT,
+                UNIQUE (interview_id, turn_index)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS answers (
+                answer_id TEXT PRIMARY KEY,
+                interview_id TEXT NOT NULL REFERENCES interviews(interview_id) ON DELETE CASCADE,
+                turn_id TEXT NOT NULL UNIQUE REFERENCES interview_turns(turn_id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                input_mode TEXT NOT NULL DEFAULT 'text',
+                answer_text TEXT NOT NULL,
+                word_count INTEGER NOT NULL DEFAULT 0,
+                session_id TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE (owner_id, idempotency_key)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS evaluations (
+                evaluation_id TEXT PRIMARY KEY,
+                answer_id TEXT NOT NULL REFERENCES answers(answer_id) ON DELETE CASCADE,
+                interview_id TEXT NOT NULL REFERENCES interviews(interview_id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                evaluator TEXT,
+                rubric_version TEXT,
+                provider TEXT,
+                model TEXT,
+                result_json TEXT,
+                error_code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (answer_id, version)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_evaluations_interview ON evaluations(interview_id)",
+            """
+            CREATE TABLE IF NOT EXISTS jobs (
+                job_id TEXT PRIMARY KEY,
+                job_type TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                owner_id TEXT,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                last_error TEXT,
+                run_after TEXT NOT NULL,
+                locked_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_jobs_status_run_after ON jobs(status, run_after)",
+        ]
+        for statement in statements:
+            conn.execute(statement)
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -495,6 +592,11 @@ class Database:
                     "users",
                     "audit_log",
                     "llm_usage",
+                    "interviews",
+                    "interview_turns",
+                    "answers",
+                    "evaluations",
+                    "jobs",
                 }
                 missing = sorted(required - tables)
                 if missing:
@@ -581,6 +683,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (2, Database._migration_v2_owner_isolation),
     (3, Database._migration_v3_auth_hardening),
     (4, Database._migration_v4_llm_usage),
+    (5, Database._migration_v5_interview_core),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard

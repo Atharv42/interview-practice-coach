@@ -23,6 +23,11 @@ import {
   MockTrackDefinition,
   MockTrackListResponse,
   QuestionListResponse,
+  CreateInterviewRequest,
+  InterviewDetail,
+  InterviewEvaluation,
+  InterviewListResponse,
+  SubmitAnswerResponse,
 } from "../types";
 
 const BETA_TOKEN_STORAGE_KEY = "ipc_beta_access_token";
@@ -113,7 +118,9 @@ async function handleResponse<T>(res: Response): Promise<T> {
       if (errorJson.detail) {
         errorMessage = typeof errorJson.detail === "string"
           ? errorJson.detail
-          : JSON.stringify(errorJson.detail);
+          : typeof errorJson.detail?.message === "string"
+            ? errorJson.detail.message
+            : JSON.stringify(errorJson.detail);
       } else if (errorJson.error) {
         errorMessage = `${errorJson.error}: ${errorJson.detail || ""}`;
       }
@@ -448,6 +455,98 @@ export const api = {
       body: JSON.stringify(payload),
     });
     return handleResponse<MockTrackDefinition>(res);
+  },
+
+  // -------------------------------------------------------------------------
+  // v2 interviews (text mode)
+  // -------------------------------------------------------------------------
+
+  async createInterview(payload: CreateInterviewRequest): Promise<InterviewDetail> {
+    const res = await fetch(`${API_BASE}/api/v2/interviews`, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ mode: "text", ...payload }),
+    });
+    return handleResponse<InterviewDetail>(res);
+  },
+
+  async listInterviews(limit = 20): Promise<InterviewListResponse> {
+    const res = await fetch(`${API_BASE}/api/v2/interviews?limit=${limit}`, {
+      headers: buildAuthHeaders(),
+    });
+    return handleResponse<InterviewListResponse>(res);
+  },
+
+  async getInterview(interviewId: string): Promise<InterviewDetail> {
+    const res = await fetch(`${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}`, {
+      headers: buildAuthHeaders(),
+    });
+    return handleResponse<InterviewDetail>(res);
+  },
+
+  async interviewAction(
+    interviewId: string,
+    action: "start" | "next" | "complete" | "abandon",
+    expectedVersion?: number
+  ): Promise<InterviewDetail> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/${action}`,
+      {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ expected_version: expectedVersion ?? null }),
+      }
+    );
+    return handleResponse<InterviewDetail>(res);
+  },
+
+  async skipInterviewTurn(
+    interviewId: string,
+    turnId: string,
+    expectedVersion?: number
+  ): Promise<InterviewDetail> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/turns/${encodeURIComponent(turnId)}/skip`,
+      {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ expected_version: expectedVersion ?? null }),
+      }
+    );
+    return handleResponse<InterviewDetail>(res);
+  },
+
+  /**
+   * Submit a text answer. The caller supplies a stable idempotency key per attempt so a
+   * network retry of the same submission can never create a second answer.
+   */
+  async submitInterviewAnswer(
+    interviewId: string,
+    turnId: string,
+    answerText: string,
+    idempotencyKey: string,
+    expectedVersion?: number
+  ): Promise<SubmitAnswerResponse> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/turns/${encodeURIComponent(turnId)}/answer`,
+      {
+        method: "POST",
+        headers: buildAuthHeaders({
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        }),
+        body: JSON.stringify({ answer_text: answerText, expected_version: expectedVersion ?? null }),
+      }
+    );
+    return handleResponse<SubmitAnswerResponse>(res);
+  },
+
+  async retryInterviewEvaluation(answerId: string): Promise<InterviewEvaluation> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/answers/${encodeURIComponent(answerId)}/evaluation/retry`,
+      { method: "POST", headers: buildAuthHeaders() }
+    );
+    return handleResponse<InterviewEvaluation>(res);
   },
 };
 

@@ -21,6 +21,15 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.storage.database import Database, mask_dsn  # noqa: E402
 
+# Interview domain tables (schema v5), copied verbatim in foreign-key order.
+INTERVIEW_TABLES: tuple[tuple[str, str], ...] = (
+    ("interviews", "interview_id"),
+    ("interview_turns", "turn_id"),
+    ("answers", "answer_id"),
+    ("evaluations", "evaluation_id"),
+    ("jobs", "job_id"),
+)
+
 
 def migrate_sqlite_to_target(
     sqlite_path: str,
@@ -42,6 +51,7 @@ def migrate_sqlite_to_target(
         "session_feature_vectors": 0,
         "audit_log": 0,
         "llm_usage": 0,
+        **{table: 0 for table, _ in INTERVIEW_TABLES},
     }
 
     try:
@@ -95,6 +105,15 @@ def migrate_sqlite_to_target(
         counts["audio_metrics"] = len(audio_rows)
         counts["visual_metrics"] = len(visual_rows)
         counts["session_feature_vectors"] = len(fv_rows)
+
+        interview_rows: dict[str, list[dict]] = {}
+        for table, _pk in INTERVIEW_TABLES:
+            interview_rows[table] = (
+                [dict(r) for r in src.execute(f"SELECT * FROM {table}").fetchall()]
+                if table in src_tables
+                else []
+            )
+            counts[table] = len(interview_rows[table])
 
         if dry_run:
             return counts
@@ -276,6 +295,16 @@ def migrate_sqlite_to_target(
                         row.get("owner_id"),
                     ),
                 )
+
+            for table, pk in INTERVIEW_TABLES:
+                for row in interview_rows[table]:
+                    columns = list(row.keys())
+                    placeholders = ", ".join("?" for _ in columns)
+                    conn.execute(
+                        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders}) "
+                        f"ON CONFLICT ({pk}) DO NOTHING",
+                        tuple(row[c] for c in columns),
+                    )
 
         return counts
     finally:

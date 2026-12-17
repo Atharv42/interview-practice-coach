@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { AlertCircle, Lock, ShieldAlert, Loader2, Eye, RefreshCw, Sparkles } from "lucide-react";
-import { Navbar } from "./components/Navbar";
+import { Navbar, AppTab } from "./components/Navbar";
+import { InterviewRunner } from "./components/InterviewRunner";
 import { RecordingStudio } from "./components/RecordingStudio";
 import { MockInterviewStudio } from "./components/MockInterviewStudio";
 import { SessionDetailView } from "./components/SessionDetailView";
@@ -18,7 +19,7 @@ import {
 import "./App.css";
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<"studio" | "mock" | "history" | "analytics">("studio");
+  const [activeTab, setActiveTab] = useState<AppTab>("studio");
   const [selectedSession, setSelectedSession] = useState<SessionDetailResponse | null>(null);
   const [isLoadingSession, setIsLoadingSession] = useState(false);
   const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
@@ -510,6 +511,8 @@ export const App: React.FC = () => {
           <RecordingStudio onSessionCreated={handleSessionCreated} />
         ) : activeTab === "mock" ? (
           <MockInterviewStudio onSelectSession={handleSelectSession} />
+        ) : activeTab === "interview" ? (
+          <InterviewRunner />
         ) : activeTab === "history" ? (
           <SessionHistory
             onSelectSession={handleSelectSession}
