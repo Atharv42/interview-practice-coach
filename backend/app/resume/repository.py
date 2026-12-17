@@ -240,6 +240,11 @@ class ResumeRepository:
                 (owner_id, resume_id),
             )
             conn.execute(
+                "UPDATE questions SET source_resume_id = NULL "
+                "WHERE owner_id = ? AND source_resume_id = ?",
+                (owner_id, resume_id),
+            )
+            conn.execute(
                 "UPDATE candidate_profiles SET default_resume_id = NULL "
                 "WHERE owner_id = ? AND default_resume_id = ?",
                 (owner_id, resume_id),

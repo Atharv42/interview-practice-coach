@@ -132,6 +132,7 @@ class Settings:
     resume_max_text_chars: int
     resume_uploads_per_hour: int
     jd_max_chars: int
+    question_generations_per_hour: int
 
     @property
     def is_production_like(self) -> bool:
@@ -369,4 +370,7 @@ def load_settings() -> Settings:
             os.getenv("RESUME_UPLOADS_PER_HOUR"), default=20, minimum=1
         ),
         jd_max_chars=_parse_int(os.getenv("JD_MAX_CHARS"), default=20000, minimum=1000),
+        question_generations_per_hour=_parse_int(
+            os.getenv("QUESTION_GENERATIONS_PER_HOUR"), default=30, minimum=1
+        ),
     )

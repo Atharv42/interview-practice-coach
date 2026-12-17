@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Briefcase, FileText, Loader2, Save, Trash2, Upload, User } from "lucide-react";
 import { api } from "../services/api";
+import { QuestionStudio } from "./QuestionStudio";
 import { ResumeReview } from "./ResumeReview";
 import {
   CandidateProfile,
@@ -349,6 +350,13 @@ export const CandidateSetup: React.FC = () => {
           </div>
         ))}
       </div>
+
+      <QuestionStudio
+        contexts={contexts}
+        resumes={resumes}
+        defaultJobContextId={profile?.default_job_context_id}
+        defaultResumeId={profile?.default_resume_id}
+      />
     </div>
   );
 };

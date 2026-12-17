@@ -25,6 +25,11 @@ class CreateInterviewRequest(BaseModel):
     interview_type: InterviewType = "mixed"
     difficulty: Difficulty | None = None
     question_count: int = Field(default=5, ge=1, le=10)
+    question_ids: list[str] | None = Field(
+        default=None,
+        max_length=10,
+        description="Explicit questions to ask, in order (bank or your own, not retired).",
+    )
     mode: Literal["text"] = "text"
 
 

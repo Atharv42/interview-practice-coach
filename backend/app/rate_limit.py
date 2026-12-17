@@ -55,3 +55,4 @@ class SlidingWindowRateLimiter:
 
 auth_rate_limiter = SlidingWindowRateLimiter()
 resume_upload_limiter = SlidingWindowRateLimiter()
+question_generation_limiter = SlidingWindowRateLimiter()

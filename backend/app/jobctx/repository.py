@@ -89,4 +89,9 @@ class JobContextRepository:
                 "WHERE owner_id = ? AND default_job_context_id = ?",
                 (owner_id, job_context_id),
             )
+            conn.execute(
+                "UPDATE questions SET source_job_context_id = NULL "
+                "WHERE owner_id = ? AND source_job_context_id = ?",
+                (owner_id, job_context_id),
+            )
         return True

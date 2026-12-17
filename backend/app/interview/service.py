@@ -22,7 +22,7 @@ from app.interview.models import (
     InterviewSummary,
     TurnView,
 )
-from app.interview.questions import plan_questions
+from app.interview.questions import plan_item, plan_questions
 from app.interview.repository import (
     InterviewRepository,
     InterviewRow,
@@ -122,7 +122,7 @@ class InterviewService:
                 "role_required", "A target role is required (role_title or job_context_id)."
             )
         seed = new_id("seed")
-        plan = plan_questions(request.interview_type, difficulty, request.question_count, seed)
+        plan = self._plan(owner_id, request, difficulty, seed)
         if not plan:
             raise InterviewError("no_questions", "No approved questions match this setup.")
         interview = self.repo.create_interview(
@@ -136,6 +136,42 @@ class InterviewService:
             resume_id=request.resume_id,
         )
         return self.detail(owner_id, interview.interview_id)
+
+    def _plan(
+        self, owner_id: str, request: CreateInterviewRequest, difficulty: str | None, seed: str
+    ) -> list[dict[str, Any]]:
+        from app.questions.metadata import INTERVIEW_TYPE_MAP
+        from app.questions.repository import QuestionRepository
+
+        questions = QuestionRepository(self.repo.db)
+        if request.question_ids:
+            chosen = []
+            for question_id in dict.fromkeys(request.question_ids):
+                row = questions.get(owner_id, question_id)
+                if row is None or row["lifecycle"] == "retired":
+                    raise NotFoundError("question_not_found", f"Question {question_id} not found.")
+                chosen.append(plan_item(row))
+            return chosen
+        types = INTERVIEW_TYPE_MAP.get(request.interview_type, INTERVIEW_TYPE_MAP["mixed"])
+        preferred = (
+            questions.list(
+                owner_id,
+                question_types=types,
+                job_context_id=request.job_context_id,
+                include_shared=False,
+            )
+            if request.job_context_id
+            else []
+        )
+        bank = questions.list(owner_id, question_types=types, provenance="approved_bank")
+        return plan_questions(
+            request.interview_type,
+            difficulty,
+            request.question_count,
+            seed,
+            bank=bank,
+            preferred=preferred,
+        )
 
     def start(self, owner_id: str, interview_id: str, expected: int | None) -> InterviewDetail:
         interview = self._load(owner_id, interview_id)

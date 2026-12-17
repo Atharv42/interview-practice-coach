@@ -35,6 +35,10 @@ import {
   ProfileUpdate,
   ResumeDetail,
   ResumeSummary,
+  BankQuestion,
+  GenerateQuestionsRequest,
+  GenerateQuestionsResponse,
+  QuestionLifecycle,
 } from "../types";
 
 const BETA_TOKEN_STORAGE_KEY = "ipc_beta_access_token";
@@ -642,6 +646,34 @@ export const api = {
       body: JSON.stringify(payload),
     });
     return handleResponse<CandidateProfile>(res);
+  },
+
+  async listBankQuestions(params: Record<string, string | boolean> = {}): Promise<BankQuestion[]> {
+    const query = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)])
+    ).toString();
+    const res = await fetch(`${API_BASE}/api/v2/questions${query ? `?${query}` : ""}`, {
+      headers: buildAuthHeaders(),
+    });
+    return (await handleResponse<{ questions: BankQuestion[] }>(res)).questions;
+  },
+
+  async generateQuestions(payload: GenerateQuestionsRequest): Promise<GenerateQuestionsResponse> {
+    const res = await fetch(`${API_BASE}/api/v2/questions/generate`, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<GenerateQuestionsResponse>(res);
+  },
+
+  async setQuestionLifecycle(questionId: string, lifecycle: QuestionLifecycle): Promise<BankQuestion> {
+    const res = await fetch(`${API_BASE}/api/v2/questions/${encodeURIComponent(questionId)}`, {
+      method: "PATCH",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ lifecycle }),
+    });
+    return handleResponse<BankQuestion>(res);
   },
 };
 

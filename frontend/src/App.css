@@ -2110,3 +2110,13 @@ body {
 .chip-declared { border-color: #93c5fd; background-color: #eff6ff; }
 .jd-card { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .jd-block { margin-top: 8px; }
+
+/* WP5: tailored practice questions */
+.question-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.question-item { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.question-item-text { font-weight: 500; }
+.question-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.prov-generated { background-color: #f5f3ff; color: #5b21b6; }
+.prov-user_entered { background-color: #ecfeff; color: #155e75; }
+.life-approved { background-color: #ecfdf5; color: #047857; }
+.life-draft { background-color: #fffbeb; color: #92400e; }
