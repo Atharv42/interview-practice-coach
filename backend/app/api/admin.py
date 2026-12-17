@@ -1,4 +1,4 @@
-"""Administrator endpoints: user account management and the audit trail."""
+"""Administrator endpoints: user accounts, the audit trail, and LLM provider usage."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.api.auth import get_user_repo
+from app.config import load_settings
+from app.llm import LLMUsageRepository
 from app.security import Principal, require_admin
 from app.storage.user_repository import AuditRepository, UserRecord, UserRepository
 
@@ -157,4 +159,60 @@ def list_audit_log(
         limit=limit,
         offset=offset,
         entries=[AuditEntryView(**e) for e in entries],
+    )
+
+
+class LLMProviderView(BaseModel):
+    name: str
+    model: str
+    configured: bool
+    role: Literal["primary", "fallback"]
+
+
+class LLMUsageRow(BaseModel):
+    provider: str
+    model: str
+    outcome: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    avg_latency_ms: float
+
+
+class LLMUsageResponse(BaseModel):
+    providers: list[LLMProviderView] = Field(default_factory=list)
+    since: str | None = None
+    usage: list[LLMUsageRow] = Field(default_factory=list)
+
+
+@router.get(
+    "/llm-usage",
+    response_model=LLMUsageResponse,
+    summary="LLM provider configuration and aggregated call/token usage (no prompt content)",
+)
+def get_llm_usage(
+    since: str | None = Query(
+        default=None, max_length=40, description="ISO-8601 lower bound on created_at"
+    ),
+    admin: Principal = Depends(require_admin),
+    user_repo: UserRepository = Depends(get_user_repo),
+) -> LLMUsageResponse:
+    cfg = load_settings()
+    providers = [
+        LLMProviderView(
+            name="gemini",
+            model=cfg.gemini_model,
+            configured=bool(cfg.gemini_api_key),
+            role="primary" if cfg.llm_primary_provider == "gemini" else "fallback",
+        ),
+        LLMProviderView(
+            name="groq",
+            model=cfg.groq_model,
+            configured=bool(cfg.groq_api_key),
+            role="primary" if cfg.llm_primary_provider == "groq" else "fallback",
+        ),
+    ]
+    rows = LLMUsageRepository(user_repo.db).summary(since_iso=since)
+    return LLMUsageResponse(
+        providers=providers, since=since, usage=[LLMUsageRow(**r) for r in rows]
     )

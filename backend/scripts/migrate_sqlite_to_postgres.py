@@ -41,6 +41,7 @@ def migrate_sqlite_to_target(
         "visual_metrics": 0,
         "session_feature_vectors": 0,
         "audit_log": 0,
+        "llm_usage": 0,
     }
 
     try:
@@ -82,7 +83,14 @@ def migrate_sqlite_to_target(
         )
 
         counts["users"] = len(users)
+        usage_rows = (
+            [dict(r) for r in src.execute("SELECT * FROM llm_usage").fetchall()]
+            if "llm_usage" in src_tables
+            else []
+        )
+
         counts["audit_log"] = len(audit_rows)
+        counts["llm_usage"] = len(usage_rows)
         counts["sessions"] = len(sessions)
         counts["audio_metrics"] = len(audio_rows)
         counts["visual_metrics"] = len(visual_rows)
@@ -241,6 +249,31 @@ def migrate_sqlite_to_target(
                         row.get("target_id"),
                         row.get("detail_json") or "{}",
                         row["created_at"],
+                    ),
+                )
+
+            for row in usage_rows:
+                conn.execute(
+                    """
+                    INSERT INTO llm_usage (
+                        usage_id, created_at, provider, model, purpose, outcome, error_type,
+                        status_code, input_tokens, output_tokens, latency_ms, owner_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (usage_id) DO NOTHING
+                    """,
+                    (
+                        row["usage_id"],
+                        row["created_at"],
+                        row["provider"],
+                        row["model"],
+                        row["purpose"],
+                        row["outcome"],
+                        row.get("error_type"),
+                        row.get("status_code"),
+                        row.get("input_tokens"),
+                        row.get("output_tokens"),
+                        int(row.get("latency_ms") or 0),
+                        row.get("owner_id"),
                     ),
                 )
 

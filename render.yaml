@@ -64,3 +64,7 @@ services:
         sync: false
       - key: AI_COACHING_API_KEY
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false

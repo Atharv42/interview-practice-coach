@@ -51,7 +51,7 @@ def _auth(token):
 
 
 def test_schema_v3_adds_user_columns_and_audit_log(env):
-    assert env["db"].get_schema_version() == CURRENT_SCHEMA_VERSION == 3
+    assert env["db"].get_schema_version() == CURRENT_SCHEMA_VERSION >= 3
     with env["db"].connection() as conn:
         cols = {c["name"] for c in conn.execute("PRAGMA table_info(users)").fetchall()}
         assert {"role", "status", "token_version"} <= cols
@@ -78,7 +78,7 @@ def test_v2_database_upgrades_to_v3_without_data_loss(tmp_path):
     user = UserRepository(db=db).get_user_by_id("usr_old")
     assert user and user.role == "candidate" and user.status == "active"
     assert user.token_version == 0
-    assert db.get_schema_version() == 3
+    assert db.get_schema_version() == CURRENT_SCHEMA_VERSION
     db.close()
 
 
