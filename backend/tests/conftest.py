@@ -14,11 +14,13 @@ import pytest  # noqa: E402
 @pytest.fixture(autouse=True)
 def _reset_auth_rate_limiter():
     """Keep the in-process auth rate limiter from leaking state between tests."""
-    from app.rate_limit import auth_rate_limiter
+    from app.rate_limit import auth_rate_limiter, resume_upload_limiter
 
     auth_rate_limiter.reset()
+    resume_upload_limiter.reset()
     yield
     auth_rate_limiter.reset()
+    resume_upload_limiter.reset()
 
 
 _LLM_ENV_KEYS = (

@@ -344,19 +344,31 @@ def test_question_plan_is_deterministic_and_respects_setup():
 def test_validation_rejects_bad_setup(env):
     c = env["client"]
     h = _user(c, "val@example.com")
-    assert c.post("/api/v2/interviews", json={}, headers=h).status_code == 422
+    missing_role = c.post("/api/v2/interviews", json={}, headers=h)
+    assert missing_role.status_code == 400
+    assert missing_role.json()["detail"]["code"] == "role_required"
     bad = {"role_title": "x", "interview_type": "mixed"}
     assert c.post("/api/v2/interviews", json=bad, headers=h).status_code == 422
     too_many = {"role_title": "Engineer", "question_count": 50}
     assert c.post("/api/v2/interviews", json=too_many, headers=h).status_code == 422
 
 
-def test_v4_database_upgrades_to_v5(tmp_path):
+def test_v4_database_upgrades_to_latest(tmp_path):
     path = tmp_path / "v4.db"
     Database(db_path=str(path)).close()
     raw = sqlite3.connect(path)
-    raw.execute("DELETE FROM schema_migrations WHERE version = 5")
-    for table in ("jobs", "evaluations", "answers", "interview_turns", "interviews"):
+    raw.execute("DELETE FROM schema_migrations WHERE version >= 5")
+    for table in (
+        "jobs",
+        "evaluations",
+        "answers",
+        "interview_turns",
+        "interviews",
+        "resume_fields",
+        "resumes",
+        "job_contexts",
+        "candidate_profiles",
+    ):
         raw.execute(f"DROP TABLE {table}")
     raw.commit()
     raw.close()

@@ -14,9 +14,14 @@ Difficulty = Literal["junior", "mid", "senior", "staff"]
 
 
 class CreateInterviewRequest(BaseModel):
-    """Set up a text-mode interview. The role is mandatory; everything else has defaults."""
+    """Set up a text-mode interview.
 
-    role_title: str = Field(..., min_length=2, max_length=120, description="Target role")
+    A role is mandatory: give ``role_title`` or a ``job_context_id`` whose role is used.
+    """
+
+    role_title: str | None = Field(default=None, min_length=2, max_length=120)
+    job_context_id: str | None = Field(default=None, max_length=64)
+    resume_id: str | None = Field(default=None, max_length=64)
     interview_type: InterviewType = "mixed"
     difficulty: Difficulty | None = None
     question_count: int = Field(default=5, ge=1, le=10)
@@ -82,6 +87,8 @@ class InterviewSummary(BaseModel):
     planned_question_count: int
     current_turn_index: int
     version: int
+    job_context_id: str | None = None
+    resume_id: str | None = None
     created_at: str
     updated_at: str
     started_at: str | None = None

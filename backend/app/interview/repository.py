@@ -67,6 +67,8 @@ class InterviewRow:
     updated_at: str
     started_at: str | None
     ended_at: str | None
+    job_context_id: str | None = None
+    resume_id: str | None = None
 
 
 def _interview(row: Any) -> InterviewRow:
@@ -86,6 +88,8 @@ def _interview(row: Any) -> InterviewRow:
         updated_at=row["updated_at"],
         started_at=row["started_at"],
         ended_at=row["ended_at"],
+        job_context_id=row["job_context_id"],
+        resume_id=row["resume_id"],
     )
 
 
@@ -105,6 +109,8 @@ class InterviewRepository:
         difficulty: str | None,
         mode: str,
         plan: list[dict[str, Any]],
+        job_context_id: str | None = None,
+        resume_id: str | None = None,
     ) -> InterviewRow:
         now = utcnow()
         interview_id = new_id("int")
@@ -114,8 +120,8 @@ class InterviewRepository:
                 INSERT INTO interviews (
                     interview_id, owner_id, status, mode, role_title, interview_type, difficulty,
                     planned_question_count, current_turn_index, version, plan_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, -1, 0, ?, ?, ?)
+                    created_at, updated_at, job_context_id, resume_id
+                ) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, -1, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     interview_id,
@@ -128,6 +134,8 @@ class InterviewRepository:
                     json.dumps(plan, separators=(",", ":")),
                     now,
                     now,
+                    job_context_id,
+                    resume_id,
                 ),
             )
         found = self.get_interview(owner_id, interview_id)

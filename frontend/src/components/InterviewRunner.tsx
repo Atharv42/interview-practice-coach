@@ -19,6 +19,8 @@ import {
   InterviewSummary,
   InterviewTurn,
   InterviewType,
+  JobContext,
+  ResumeSummary,
 } from "../types";
 
 const INTERVIEW_TYPES: { value: InterviewType; label: string }[] = [
@@ -124,6 +126,10 @@ export const InterviewRunner: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pendingKey = useRef<{ turnId: string; text: string; key: string } | null>(null);
+  const [jobContexts, setJobContexts] = useState<JobContext[]>([]);
+  const [resumes, setResumes] = useState<ResumeSummary[]>([]);
+  const [jobContextId, setJobContextId] = useState("");
+  const [resumeId, setResumeId] = useState("");
 
   const loadRecent = useCallback(async () => {
     try {
@@ -137,6 +143,25 @@ export const InterviewRunner: React.FC = () => {
   useEffect(() => {
     void loadRecent();
   }, [loadRecent]);
+
+  // Optional context from the Profile & Resume tab; the defaults are preselected.
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [contexts, resumeList, profile] = await Promise.all([
+          api.listJobContexts(),
+          api.listResumes(),
+          api.getProfile(),
+        ]);
+        setJobContexts(contexts);
+        setResumes(resumeList);
+        setJobContextId(profile.default_job_context_id ?? "");
+        setResumeId(profile.default_resume_id ?? "");
+      } catch {
+        // optional context; setup still works with a role alone
+      }
+    })();
+  }, []);
 
   // Poll while any evaluation of this interview is still pending.
   useEffect(() => {
@@ -175,7 +200,9 @@ export const InterviewRunner: React.FC = () => {
     e.preventDefault();
     void run(async () => {
       const created = await api.createInterview({
-        role_title: roleTitle.trim(),
+        role_title: roleTitle.trim() || null,
+        job_context_id: jobContextId || null,
+        resume_id: resumeId || null,
         interview_type: interviewType,
         difficulty: difficulty || null,
         question_count: questionCount,
@@ -236,8 +263,43 @@ export const InterviewRunner: React.FC = () => {
             never invented if the evaluator is unavailable.
           </p>
           <form onSubmit={handleCreate} className="interview-setup-form">
+            <div className="interview-setup-row">
+              <div className="form-group">
+                <label className="form-label" htmlFor="iv-jc">Target job</label>
+                <select
+                  id="iv-jc"
+                  className="form-select"
+                  value={jobContextId}
+                  onChange={(e) => setJobContextId(e.target.value)}
+                >
+                  <option value="">None (enter a role below)</option>
+                  {jobContexts.map((c) => (
+                    <option key={c.job_context_id} value={c.job_context_id}>
+                      {c.role_title}
+                      {c.company_name ? ` at ${c.company_name}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="iv-resume">Resume</label>
+                <select
+                  id="iv-resume"
+                  className="form-select"
+                  value={resumeId}
+                  onChange={(e) => setResumeId(e.target.value)}
+                >
+                  <option value="">None</option>
+                  {resumes.map((r) => (
+                    <option key={r.resume_id} value={r.resume_id}>{r.filename}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
             <div className="form-group">
-              <label className="form-label" htmlFor="iv-role">Target role *</label>
+              <label className="form-label" htmlFor="iv-role">
+                {jobContextId ? "Role (optional, overrides the target job)" : "Target role *"}
+              </label>
               <input
                 id="iv-role"
                 className="form-input"
@@ -246,7 +308,7 @@ export const InterviewRunner: React.FC = () => {
                 placeholder="e.g. Backend Engineer"
                 minLength={2}
                 maxLength={120}
-                required
+                required={!jobContextId}
               />
             </div>
             <div className="interview-setup-row">
@@ -292,7 +354,7 @@ export const InterviewRunner: React.FC = () => {
             {error && (
               <div className="alert-error"><AlertCircle size={16} /> {error}</div>
             )}
-            <button type="submit" className="btn-primary" disabled={busy || roleTitle.trim().length < 2}>
+            <button type="submit" className="btn-primary" disabled={busy || (!jobContextId && roleTitle.trim().length < 2)}>
               {busy ? <Loader2 size={16} className="spinner" /> : <Play size={16} />} Start interview
             </button>
           </form>

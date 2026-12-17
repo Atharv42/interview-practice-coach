@@ -100,19 +100,40 @@ class InterviewService:
 
     # ------------------------------------------------------------------ use cases
     def create(self, owner_id: str, request: CreateInterviewRequest) -> InterviewDetail:
+        role_title = (request.role_title or "").strip()
+        difficulty = request.difficulty
+        if request.job_context_id:
+            from app.jobctx.repository import JobContextRepository
+
+            context = JobContextRepository(self.repo.db).get(owner_id, request.job_context_id)
+            if context is None:
+                raise NotFoundError("job_context_not_found", "Job context not found.")
+            role_title = role_title or context["role_title"]
+            if difficulty is None:
+                hint = json.loads(context.get("parsed_json") or "{}").get("seniority_hint")
+                difficulty = context.get("seniority") or hint
+        if request.resume_id:
+            from app.resume.repository import ResumeRepository
+
+            if ResumeRepository(self.repo.db).get(owner_id, request.resume_id) is None:
+                raise NotFoundError("resume_not_found", "Resume not found.")
+        if len(role_title) < 2:
+            raise InterviewError(
+                "role_required", "A target role is required (role_title or job_context_id)."
+            )
         seed = new_id("seed")
-        plan = plan_questions(
-            request.interview_type, request.difficulty, request.question_count, seed
-        )
+        plan = plan_questions(request.interview_type, difficulty, request.question_count, seed)
         if not plan:
             raise InterviewError("no_questions", "No approved questions match this setup.")
         interview = self.repo.create_interview(
             owner_id=owner_id,
-            role_title=request.role_title.strip(),
+            role_title=role_title,
             interview_type=request.interview_type,
-            difficulty=request.difficulty,
+            difficulty=difficulty,
             mode=request.mode,
             plan=plan,
+            job_context_id=request.job_context_id,
+            resume_id=request.resume_id,
         )
         return self.detail(owner_id, interview.interview_id)
 
@@ -394,6 +415,8 @@ def summary(interview: InterviewRow) -> InterviewSummary:
         updated_at=interview.updated_at,
         started_at=interview.started_at,
         ended_at=interview.ended_at,
+        job_context_id=interview.job_context_id,
+        resume_id=interview.resume_id,
     )
 
 

@@ -406,7 +406,9 @@ export type InterviewType = "behavioral" | "technical" | "system_design" | "lead
 export type InterviewDifficulty = "junior" | "mid" | "senior" | "staff";
 
 export interface CreateInterviewRequest {
-  role_title: string;
+  role_title?: string | null;
+  job_context_id?: string | null;
+  resume_id?: string | null;
   interview_type: InterviewType;
   difficulty?: InterviewDifficulty | null;
   question_count: number;
@@ -472,6 +474,8 @@ export interface InterviewSummary {
   planned_question_count: number;
   current_turn_index: number;
   version: number;
+  job_context_id?: string | null;
+  resume_id?: string | null;
   created_at: string;
   updated_at: string;
   started_at?: string | null;
@@ -495,3 +499,130 @@ export interface SubmitAnswerResponse {
   interview_version: number;
   turn: InterviewTurn;
 }
+
+// ---------------------------------------------------------------------------
+// WP4: job context, resume, profile
+// ---------------------------------------------------------------------------
+
+export type Seniority = "junior" | "mid" | "senior" | "staff";
+
+export interface CompanyFact {
+  text: string;
+  source: "job_description" | "user_notes";
+  verified: boolean;
+}
+
+export interface ParsedJobDescription {
+  responsibilities: string[];
+  requirements: string[];
+  preferred: string[];
+  required_skills: string[];
+  preferred_skills: string[];
+  mentioned_skills: string[];
+  years_required?: number | null;
+  seniority_hint?: Seniority | null;
+  company_facts: CompanyFact[];
+}
+
+export interface JobContext {
+  job_context_id: string;
+  role_title: string;
+  company_name?: string | null;
+  seniority?: Seniority | null;
+  effective_seniority?: Seniority | null;
+  jd_text?: string | null;
+  company_notes?: string | null;
+  parsed: ParsedJobDescription;
+  parse_method: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JobContextInput {
+  role_title: string;
+  company_name?: string | null;
+  seniority?: Seniority | null;
+  jd_text?: string | null;
+  company_notes?: string | null;
+}
+
+export type ResumeSection =
+  | "summary"
+  | "skills"
+  | "experience"
+  | "education"
+  | "projects"
+  | "certifications";
+
+export type FieldProvenance = "extracted" | "llm_extracted" | "user_entered" | "user_verified";
+
+export interface ResumeField {
+  section: ResumeSection;
+  key: string;
+  value: Record<string, unknown>;
+  provenance: FieldProvenance;
+  confidence?: number | null;
+}
+
+export interface ResumeSummary {
+  resume_id: string;
+  filename: string;
+  file_type: string;
+  size_bytes: number;
+  page_count?: number | null;
+  status: string;
+  parse_method: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResumeDetail extends ResumeSummary {
+  text_chars: number;
+  text_truncated: boolean;
+  warnings: string[];
+  sections: Record<ResumeSection, ResumeField[]>;
+  skills: string[];
+  years_experience?: number | null;
+  removed_count: number;
+  extracted_text?: string | null;
+  reused: boolean;
+  skipped_user_fields: number;
+}
+
+export interface FieldCorrection {
+  section: ResumeSection;
+  key?: string | null;
+  action: "set" | "verify" | "remove";
+  value?: Record<string, unknown> | null;
+}
+
+export interface SkillSource {
+  name: string;
+  declared: boolean;
+  from_resume: boolean;
+  resume_provenance?: FieldProvenance | null;
+}
+
+export interface CandidateProfile {
+  display_name?: string | null;
+  target_role?: string | null;
+  years_experience?: number | null;
+  skills: string[];
+  default_resume_id?: string | null;
+  default_job_context_id?: string | null;
+  skill_sources: SkillSource[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type ProfileUpdate = Partial<
+  Pick<
+    CandidateProfile,
+    | "display_name"
+    | "target_role"
+    | "years_experience"
+    | "skills"
+    | "default_resume_id"
+    | "default_job_context_id"
+  >
+>;

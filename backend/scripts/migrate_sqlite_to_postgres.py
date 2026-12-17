@@ -21,8 +21,13 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.storage.database import Database, mask_dsn  # noqa: E402
 
-# Interview domain tables (schema v5), copied verbatim in foreign-key order.
+# Interview domain (schema v5) and job context / resume / profile (v6) tables, copied verbatim
+# in foreign-key order.
 INTERVIEW_TABLES: tuple[tuple[str, str], ...] = (
+    ("job_contexts", "job_context_id"),
+    ("resumes", "resume_id"),
+    ("resume_fields", "field_id"),
+    ("candidate_profiles", "owner_id"),
     ("interviews", "interview_id"),
     ("interview_turns", "turn_id"),
     ("answers", "answer_id"),
