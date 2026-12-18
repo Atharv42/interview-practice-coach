@@ -24,6 +24,7 @@ import {
   MockTrackListResponse,
   QuestionListResponse,
   CreateInterviewRequest,
+  InterviewDecision,
   InterviewDetail,
   InterviewEvaluation,
   InterviewListResponse,
@@ -550,6 +551,34 @@ export const api = {
       }
     );
     return handleResponse<SubmitAnswerResponse>(res);
+  },
+
+  async requestInterviewClarification(
+    interviewId: string,
+    turnId: string,
+    message?: string,
+    expectedVersion?: number
+  ): Promise<InterviewDetail> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/turns/${encodeURIComponent(turnId)}/clarify`,
+      {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          message: message?.trim() || null,
+          expected_version: expectedVersion ?? null,
+        }),
+      }
+    );
+    return handleResponse<InterviewDetail>(res);
+  },
+
+  async listInterviewDecisions(interviewId: string): Promise<InterviewDecision[]> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/decisions`,
+      { headers: buildAuthHeaders() }
+    );
+    return (await handleResponse<{ decisions: InterviewDecision[] }>(res)).decisions;
   },
 
   async retryInterviewEvaluation(answerId: string): Promise<InterviewEvaluation> {

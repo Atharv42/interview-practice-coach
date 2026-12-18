@@ -69,6 +69,7 @@ class InterviewRow:
     ended_at: str | None
     job_context_id: str | None = None
     resume_id: str | None = None
+    orchestration: dict[str, Any] | None = None
 
 
 def _interview(row: Any) -> InterviewRow:
@@ -90,6 +91,7 @@ def _interview(row: Any) -> InterviewRow:
         ended_at=row["ended_at"],
         job_context_id=row["job_context_id"],
         resume_id=row["resume_id"],
+        orchestration=json.loads(row["orchestration_json"] or "{}") or None,
     )
 
 
@@ -111,6 +113,7 @@ class InterviewRepository:
         plan: list[dict[str, Any]],
         job_context_id: str | None = None,
         resume_id: str | None = None,
+        orchestration: dict[str, Any] | None = None,
     ) -> InterviewRow:
         now = utcnow()
         interview_id = new_id("int")
@@ -120,8 +123,8 @@ class InterviewRepository:
                 INSERT INTO interviews (
                     interview_id, owner_id, status, mode, role_title, interview_type, difficulty,
                     planned_question_count, current_turn_index, version, plan_json,
-                    created_at, updated_at, job_context_id, resume_id
-                ) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, -1, 0, ?, ?, ?, ?, ?)
+                    created_at, updated_at, job_context_id, resume_id, orchestration_json
+                ) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, -1, 0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     interview_id,
@@ -136,6 +139,7 @@ class InterviewRepository:
                     now,
                     job_context_id,
                     resume_id,
+                    json.dumps(orchestration or {}, separators=(",", ":")),
                 ),
             )
         found = self.get_interview(owner_id, interview_id)
@@ -178,6 +182,7 @@ class InterviewRepository:
                 "WHERE owner_id = ? AND status IN ('pending', 'running') AND payload_json LIKE ?",
                 (utcnow(), owner_id, f'%"interview_id":"{interview_id}"%'),
             )
+            conn.execute("DELETE FROM interview_decisions WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM evaluations WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM answers WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM interview_turns WHERE interview_id = ?", (interview_id,))
@@ -206,15 +211,23 @@ class InterviewRepository:
     # ------------------------------------------------------------------ turns
     @staticmethod
     def insert_turn(
-        conn: ConnectionAdapter, interview: InterviewRow, turn_index: int, item: dict[str, Any]
+        conn: ConnectionAdapter,
+        interview: InterviewRow,
+        turn_index: int,
+        item: dict[str, Any],
+        *,
+        turn_kind: str = "question",
+        parent_turn_id: str | None = None,
+        plan_index: int | None = None,
     ) -> str:
         turn_id = new_id("turn")
         conn.execute(
             """
             INSERT INTO interview_turns (
                 turn_id, interview_id, owner_id, turn_index, status, question_id, question_text,
-                question_category, difficulty, provenance, asked_at
-            ) VALUES (?, ?, ?, ?, 'asked', ?, ?, ?, ?, ?, ?)
+                question_category, difficulty, provenance, asked_at, turn_kind, parent_turn_id,
+                plan_index
+            ) VALUES (?, ?, ?, ?, 'asked', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 turn_id,
@@ -227,6 +240,9 @@ class InterviewRepository:
                 item.get("difficulty"),
                 item.get("provenance", "approved_bank"),
                 utcnow(),
+                turn_kind,
+                parent_turn_id,
+                turn_index if plan_index is None else plan_index,
             ),
         )
         return turn_id
@@ -248,6 +264,71 @@ class InterviewRepository:
                 (turn_id, interview_id, owner_id),
             ).fetchone()
         return dict(row) if row else None
+
+    # ------------------------------------------------------------------ decisions
+    @staticmethod
+    def insert_decision(
+        conn: ConnectionAdapter,
+        interview: InterviewRow,
+        *,
+        actor: str,
+        action: str,
+        reason_code: str,
+        reason: str,
+        from_turn_id: str | None = None,
+        to_turn_id: str | None = None,
+        signals: dict[str, Any] | None = None,
+        request_text: str | None = None,
+        response_text: str | None = None,
+    ) -> str:
+        """Append to the decision log. ``sequence`` is unique per interview; callers hold the
+        interview's version lock in the same transaction, so there is no race."""
+        decision_id = new_id("dec")
+        row = conn.execute(
+            "SELECT COALESCE(MAX(sequence), 0) AS n FROM interview_decisions "
+            "WHERE interview_id = ?",
+            (interview.interview_id,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO interview_decisions (
+                decision_id, interview_id, owner_id, sequence, actor, action, reason_code,
+                reason, from_turn_id, to_turn_id, signals_json, request_text, response_text,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                decision_id,
+                interview.interview_id,
+                interview.owner_id,
+                int(row["n"]) + 1,
+                actor,
+                action,
+                reason_code,
+                reason,
+                from_turn_id,
+                to_turn_id,
+                json.dumps(signals or {}, separators=(",", ":"), sort_keys=True),
+                request_text,
+                response_text,
+                utcnow(),
+            ),
+        )
+        return decision_id
+
+    def list_decisions(self, owner_id: str, interview_id: str) -> list[dict[str, Any]]:
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM interview_decisions WHERE interview_id = ? AND owner_id = ? "
+                "ORDER BY sequence",
+                (interview_id, owner_id),
+            ).fetchall()
+        out = []
+        for r in rows:
+            item = dict(r)
+            item["signals"] = json.loads(item.pop("signals_json") or "{}")
+            out.append(item)
+        return out
 
     # ------------------------------------------------------------------ answers
     def get_answer_by_key(self, owner_id: str, idempotency_key: str) -> dict[str, Any] | None:

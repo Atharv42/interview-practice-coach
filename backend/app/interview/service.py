@@ -11,15 +11,21 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import Any
 
+from app.interview import orchestrator as orch
 from app.interview.jobs import JOB_EVALUATE_ANSWER
 from app.interview.models import (
     AnswerView,
+    ClarificationView,
+    CoverageItem,
     CreateInterviewRequest,
+    DecisionView,
     EvaluationView,
     InterviewDetail,
     InterviewSummary,
+    OrchestrationView,
     TurnView,
 )
 from app.interview.questions import plan_item, plan_questions
@@ -40,6 +46,84 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "abandoned": set(),
 }
 IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:\-]{8,128}$")
+RESERVE_FACTOR = 2  # extra bank questions kept per planned one, for difficulty adaptation
+MAX_RESERVE = 20
+ORCHESTRATOR_PROVENANCE = "orchestrator"
+
+
+def _now() -> datetime:
+    """Clock used for time budgets (patched in tests)."""
+    return datetime.now(UTC)
+
+
+def _seconds_since(iso: str | None) -> int | None:
+    if not iso:
+        return None
+    try:
+        started = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return max(0, int((_now() - started).total_seconds()))
+
+
+def _plan_index(turn: dict[str, Any]) -> int:
+    value = turn.get("plan_index")
+    return int(turn["turn_index"] if value is None else value)
+
+
+def _state(interview: InterviewRow) -> dict[str, Any]:
+    """Orchestration state; interviews created before WP7 run in fixed order."""
+    if interview.orchestration:
+        return dict(interview.orchestration)
+    return {
+        "v": 0,
+        "adaptive": False,
+        "max_follow_ups_per_question": 0,
+        "time_budget_seconds": None,
+        "target_difficulty": interview.difficulty,
+        "difficulty_bounds": None,
+        "plan_cursor": max(interview.current_turn_index, 0),
+        "follow_ups_used": 0,
+        "reserve": [],
+    }
+
+
+def _dump(state: dict[str, Any]) -> str:
+    return json.dumps(state, separators=(",", ":"))
+
+
+def _adapt_item(
+    plan: list[dict[str, Any]], index: int, reserve: list[dict[str, Any]], target: str | None
+) -> dict[str, str] | None:
+    """Swap the next planned bank question for a reserve one of the same type whose
+    difficulty is closer to ``target``. Explicitly chosen and job-context questions stay."""
+    order = orch.DIFFICULTY_ORDER
+    if target not in order or index >= len(plan):
+        return None
+    item = plan[index]
+    if item.get("provenance") != "approved_bank" or item.get("difficulty") == target:
+        return None
+
+    def distance(q: dict[str, Any]) -> int:
+        d = q.get("difficulty")
+        return abs(order.index(d) - order.index(target)) if d in order else len(order)
+
+    candidates = [
+        r
+        for r in reserve
+        if r.get("category") == item.get("category")
+        and r.get("provenance") == "approved_bank"
+        and distance(r) < distance(item)
+    ]
+    if not candidates:
+        return None
+    best = min(candidates, key=distance)
+    plan[index] = best
+    reserve.remove(best)
+    reserve.append(item)
+    return {"out": str(item.get("question_id")), "in": str(best.get("question_id"))}
 
 
 class InterviewError(Exception):
@@ -122,9 +206,29 @@ class InterviewService:
                 "role_required", "A target role is required (role_title or job_context_id)."
             )
         seed = new_id("seed")
-        plan = self._plan(owner_id, request, difficulty, seed)
+        plan, reserve = self._plan(owner_id, request, difficulty, seed)
         if not plan:
             raise InterviewError("no_questions", "No approved questions match this setup.")
+        if request.time_budget_minutes == 0:
+            budget = None
+        elif request.time_budget_minutes:
+            budget = request.time_budget_minutes * 60
+        else:
+            budget = orch.default_time_budget(plan)
+        adaptive = request.adaptive
+        orchestration = {
+            "v": 1,
+            "adaptive": adaptive,
+            "max_follow_ups_per_question": request.max_follow_ups_per_question if adaptive else 0,
+            "time_budget_seconds": budget,
+            "target_difficulty": difficulty,
+            "difficulty_bounds": list(orch.difficulty_bounds(difficulty) or []) or None
+            if adaptive
+            else None,
+            "plan_cursor": 0,
+            "follow_ups_used": 0,
+            "reserve": reserve if adaptive else [],
+        }
         interview = self.repo.create_interview(
             owner_id=owner_id,
             role_title=role_title,
@@ -134,12 +238,15 @@ class InterviewService:
             plan=plan,
             job_context_id=request.job_context_id,
             resume_id=request.resume_id,
+            orchestration=orchestration,
         )
         return self.detail(owner_id, interview.interview_id)
 
     def _plan(
         self, owner_id: str, request: CreateInterviewRequest, difficulty: str | None, seed: str
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return (plan, reserve). The reserve feeds difficulty adaptation; explicit
+        question choices get no reserve and are never swapped."""
         from app.questions.metadata import INTERVIEW_TYPE_MAP
         from app.questions.repository import QuestionRepository
 
@@ -151,7 +258,7 @@ class InterviewService:
                 if row is None or row["lifecycle"] == "retired":
                     raise NotFoundError("question_not_found", f"Question {question_id} not found.")
                 chosen.append(plan_item(row))
-            return chosen
+            return chosen, []
         types = INTERVIEW_TYPE_MAP.get(request.interview_type, INTERVIEW_TYPE_MAP["mixed"])
         preferred = (
             questions.list(
@@ -164,14 +271,19 @@ class InterviewService:
             else []
         )
         bank = questions.list(owner_id, question_types=types, provenance="approved_bank")
-        return plan_questions(
+        count = request.question_count
+        extra = min(MAX_RESERVE, count * RESERVE_FACTOR)
+        # plan_questions is prefix-stable: the first ``count`` items are the same plan the
+        # caller would get without a reserve.
+        items = plan_questions(
             request.interview_type,
             difficulty,
-            request.question_count,
+            count + extra,
             seed,
             bank=bank,
             preferred=preferred,
         )
+        return items[:count], items[count:]
 
     def start(self, owner_id: str, interview_id: str, expected: int | None) -> InterviewDetail:
         interview = self._load(owner_id, interview_id)
@@ -179,7 +291,19 @@ class InterviewService:
         self._check_transition(interview, "active")
         with self.repo.db.connection() as conn:
             self._cas(conn, interview, status="active", current_turn_index=0, started_at=utcnow())
-            InterviewRepository.insert_turn(conn, interview, 0, interview.plan[0])
+            turn_id = InterviewRepository.insert_turn(
+                conn, interview, 0, interview.plan[0], plan_index=0
+            )
+            InterviewRepository.insert_decision(
+                conn,
+                interview,
+                actor="orchestrator",
+                action="start",
+                reason_code="interview_started",
+                reason="Interview started with the first planned question.",
+                to_turn_id=turn_id,
+                signals={"plan_index": 0, "planned_questions": len(interview.plan)},
+            )
         return self.detail(owner_id, interview_id)
 
     def submit_answer(
@@ -309,7 +433,8 @@ class InterviewService:
         return self.detail(owner_id, interview_id)
 
     def advance(self, owner_id: str, interview_id: str, expected: int | None) -> InterviewDetail:
-        """Move to the next planned question, or complete the interview after the last one."""
+        """Let the orchestrator choose the next step: follow-up, clarification, the next
+        planned question, or the end. The decision and its reason are logged."""
         interview = self._load(owner_id, interview_id)
         self._check_version(interview, expected)
         if interview.status != "active":
@@ -320,15 +445,237 @@ class InterviewService:
             raise ConflictError(
                 "current_turn_open", "Answer or skip the current question before moving on."
             )
-        next_index = interview.current_turn_index + 1
-        with self.repo.db.connection() as conn:
-            if next_index < len(interview.plan):
-                self._cas(conn, interview, current_turn_index=next_index)
-                InterviewRepository.insert_turn(
-                    conn, interview, next_index, interview.plan[next_index]
+        state = _state(interview)
+        cursor = int(state.get("plan_cursor", 0))
+        decisions = self.repo.list_decisions(owner_id, interview_id)
+        item_turns = [t for t in turns if _plan_index(t) == cursor]
+        root = next((t for t in item_turns if t.get("turn_kind", "question") == "question"), None)
+        root = root or current or (item_turns[0] if item_turns else None)
+
+        if current is None or root is None:  # defensive: nothing asked yet under this item
+            decision = orch.Decision("next_question", "planned_order", "Next planned question.")
+        else:
+            decision = orch.decide(
+                self._decision_context(
+                    owner_id, interview, state, current, root, item_turns, decisions
                 )
-            else:
-                self._cas(conn, interview, status="completed", ended_at=utcnow())
+            )
+        decision.signals["plan_index"] = cursor
+        if decision.probe_key:
+            decision.signals["probe_key"] = decision.probe_key
+
+        next_turn_index = interview.current_turn_index + 1
+        with self.repo.db.connection() as conn:
+            to_turn_id: str | None = None
+            if decision.action in {"follow_up", "clarify"} and root is not None:
+                text = decision.question_text or ""
+                if decision.action == "clarify":
+                    hint = self._question_row(owner_id, root).get("context_hint") or ""
+                    hint = f" {hint.strip()}" if hint.strip() else ""
+                    text = f"{text}{hint} The question again: {root['question_text']}"
+                to_turn_id = InterviewRepository.insert_turn(
+                    conn,
+                    interview,
+                    next_turn_index,
+                    {
+                        "question_id": None,
+                        "question_text": text,
+                        "category": root.get("question_category"),
+                        "difficulty": root.get("difficulty"),
+                        "provenance": ORCHESTRATOR_PROVENANCE,
+                    },
+                    turn_kind="follow_up" if decision.action == "follow_up" else "clarification",
+                    parent_turn_id=root["turn_id"],
+                    plan_index=cursor,
+                )
+                state["follow_ups_used"] = int(state.get("follow_ups_used", 0)) + 1
+                self._cas(
+                    conn,
+                    interview,
+                    current_turn_index=next_turn_index,
+                    orchestration_json=_dump(state),
+                )
+            elif decision.action == "next_question":
+                plan = [dict(item) for item in interview.plan]
+                next_plan = cursor + 1
+                target = decision.target_difficulty or state.get("target_difficulty")
+                state["target_difficulty"] = target
+                swapped = None
+                if state.get("adaptive"):
+                    swapped = _adapt_item(plan, next_plan, state.setdefault("reserve", []), target)
+                if swapped:
+                    decision.signals["question_swapped"] = swapped
+                    decision.reason += (
+                        f" Next question adjusted to {plan[next_plan].get('difficulty')} "
+                        "difficulty."
+                    )
+                to_turn_id = InterviewRepository.insert_turn(
+                    conn, interview, next_turn_index, plan[next_plan], plan_index=next_plan
+                )
+                state["plan_cursor"] = next_plan
+                fields: dict[str, Any] = {
+                    "current_turn_index": next_turn_index,
+                    "orchestration_json": _dump(state),
+                }
+                if swapped:
+                    fields["plan_json"] = json.dumps(plan, separators=(",", ":"))
+                self._cas(conn, interview, **fields)
+            else:  # end
+                if decision.target_difficulty:
+                    state["target_difficulty"] = decision.target_difficulty
+                self._cas(
+                    conn,
+                    interview,
+                    status="completed",
+                    ended_at=utcnow(),
+                    orchestration_json=_dump(state),
+                )
+            InterviewRepository.insert_decision(
+                conn,
+                interview,
+                actor="orchestrator",
+                action=decision.action,
+                reason_code=decision.reason_code,
+                reason=decision.reason,
+                from_turn_id=current["turn_id"] if current else None,
+                to_turn_id=to_turn_id,
+                signals=decision.signals,
+            )
+        return self.detail(owner_id, interview_id)
+
+    def _question_row(self, owner_id: str, turn: dict[str, Any]) -> dict[str, Any]:
+        if not turn.get("question_id"):
+            return {}
+        from app.questions.repository import QuestionRepository
+
+        return QuestionRepository(self.repo.db).get(owner_id, turn["question_id"]) or {}
+
+    def _decision_context(
+        self,
+        owner_id: str,
+        interview: InterviewRow,
+        state: dict[str, Any],
+        current: dict[str, Any],
+        root: dict[str, Any],
+        item_turns: list[dict[str, Any]],
+        decisions: list[dict[str, Any]],
+    ) -> orch.DecisionContext:
+        answers = self.repo.answers_for_interview(owner_id, interview.interview_id)
+        evaluations = self.repo.latest_evaluations(owner_id, interview.interview_id)
+        answer = answers.get(current["turn_id"])
+        evaluation = evaluations.get(answer["answer_id"]) if answer else None
+        result = (
+            json.loads(evaluation["result_json"])
+            if evaluation and evaluation.get("result_json")
+            else None
+        )
+        root_answer = answers.get(root["turn_id"])
+        root_eval = evaluations.get(root_answer["answer_id"]) if root_answer else None
+        item_band = None
+        if root_eval and root_eval["status"] == "completed" and root_eval.get("result_json"):
+            root_result = json.loads(root_eval["result_json"])
+            if root_result.get("assessable", True):
+                item_band = root_result.get("band")
+        cursor = int(state.get("plan_cursor", 0))
+        probes_used = frozenset(
+            str(d["signals"].get("probe_key"))
+            for d in decisions
+            if d["action"] in {"follow_up", "clarify"}
+            and d["signals"].get("plan_index") == cursor
+            and d["signals"].get("probe_key")
+        )
+        item_text = " ".join(
+            answers[t["turn_id"]]["answer_text"] for t in item_turns if t["turn_id"] in answers
+        )
+        bounds = state.get("difficulty_bounds")
+        return orch.DecisionContext(
+            adaptive=bool(state.get("adaptive")),
+            plan_length=len(interview.plan),
+            plan_cursor=cursor,
+            turn=orch.TurnSignals(
+                turn_id=current["turn_id"],
+                kind=current.get("turn_kind") or "question",
+                status=current["status"],
+                plan_index=cursor,
+                category=current.get("question_category"),
+                answer_text=answer["answer_text"] if answer else "",
+                item_answer_text=item_text,
+                expected_concepts=tuple(
+                    self._question_row(owner_id, root).get("expected_concepts") or ()
+                ),
+                evaluation_status=evaluation["status"] if evaluation else None,
+                evaluation_result=result,
+                item_band=item_band,
+            ),
+            follow_ups_for_item=sum(
+                1 for t in item_turns if (t.get("turn_kind") or "question") != "question"
+            ),
+            max_follow_ups_per_question=int(state.get("max_follow_ups_per_question", 0)),
+            probes_used=probes_used,
+            elapsed_seconds=_seconds_since(interview.started_at) or 0,
+            time_budget_seconds=state.get("time_budget_seconds"),
+            target_difficulty=state.get("target_difficulty"),
+            difficulty_bounds=tuple(bounds) if bounds else None,  # type: ignore[arg-type]
+        )
+
+    def request_clarification(
+        self,
+        owner_id: str,
+        interview_id: str,
+        turn_id: str,
+        message: str | None,
+        expected: int | None,
+    ) -> InterviewDetail:
+        """Candidate asks what the open question means. The reply is a rule-based restatement
+        with guidance; it never reveals the expected concepts."""
+        interview = self._load(owner_id, interview_id)
+        self._check_version(interview, expected)
+        if interview.status != "active":
+            raise ConflictError("interview_not_active", "Interview is not active.")
+        turn = self.repo.get_turn(owner_id, interview_id, turn_id)
+        if turn is None:
+            raise NotFoundError("turn_not_found", "Question not found in this interview.")
+        if turn["turn_index"] != interview.current_turn_index or turn["status"] != "asked":
+            raise ConflictError("turn_not_open", "This question is no longer open.")
+        asked = [
+            d
+            for d in self.repo.list_decisions(owner_id, interview_id)
+            if d["actor"] == "candidate"
+            and d["action"] == "clarify"
+            and d["from_turn_id"] == turn_id
+        ]
+        if len(asked) >= orch.MAX_CLARIFICATIONS_PER_TURN:
+            raise ConflictError(
+                "clarification_limit",
+                "You already asked for clarification on this question. Answer as best you can.",
+            )
+        kind = turn.get("turn_kind") or "question"
+        if kind == "question":
+            hint = self._question_row(owner_id, turn).get("context_hint") or ""
+            response = orch.clarification_text(
+                turn["question_text"], turn["question_category"], hint
+            )
+        else:
+            response = (
+                "This follow-up is about one specific part of your previous answer. "
+                + orch.guidance_for(turn["question_category"])
+            )
+        request_text = (message or "").strip()[:500] or None
+        with self.repo.db.connection() as conn:
+            InterviewRepository.insert_decision(
+                conn,
+                interview,
+                actor="candidate",
+                action="clarify",
+                reason_code="candidate_request",
+                reason="You asked for clarification.",
+                from_turn_id=turn_id,
+                to_turn_id=turn_id,
+                signals={"plan_index": _plan_index(turn), "turn_kind": kind},
+                request_text=request_text,
+                response_text=response,
+            )
+            self._cas(conn, interview)
         return self.detail(owner_id, interview_id)
 
     def end(
@@ -345,6 +692,18 @@ class InterviewService:
                 (interview_id,),
             )
             self._cas(conn, interview, status=target, ended_at=utcnow())
+            if interview.status == "active":
+                InterviewRepository.insert_decision(
+                    conn,
+                    interview,
+                    actor="candidate",
+                    action="end",
+                    reason_code="ended_by_candidate" if target == "completed" else "abandoned",
+                    reason="You ended the interview."
+                    if target == "completed"
+                    else "You abandoned the interview.",
+                    signals={"plan_index": _state(interview).get("plan_cursor", 0)},
+                )
         return self.detail(owner_id, interview_id)
 
     def retry_evaluation(self, owner_id: str, answer_id: str) -> tuple[str | None, EvaluationView]:
@@ -385,10 +744,25 @@ class InterviewService:
         return job_id, _evaluation_view(created)
 
     # ------------------------------------------------------------------ read models
+    def decisions(self, owner_id: str, interview_id: str) -> list[DecisionView]:
+        self._load(owner_id, interview_id)
+        return [_decision_view(d) for d in self.repo.list_decisions(owner_id, interview_id)]
+
     def detail(self, owner_id: str, interview_id: str) -> InterviewDetail:
         interview = self._load(owner_id, interview_id)
         answers = self.repo.answers_for_interview(owner_id, interview_id)
         evaluations = self.repo.latest_evaluations(owner_id, interview_id)
+        decisions = self.repo.list_decisions(owner_id, interview_id)
+        clarifications: dict[str, list[ClarificationView]] = {}
+        for d in decisions:
+            if d["actor"] == "candidate" and d["action"] == "clarify" and d["from_turn_id"]:
+                clarifications.setdefault(d["from_turn_id"], []).append(
+                    ClarificationView(
+                        request_text=d.get("request_text"),
+                        response_text=d.get("response_text") or "",
+                        created_at=d["created_at"],
+                    )
+                )
         turns: list[TurnView] = []
         for t in self.repo.list_turns(owner_id, interview_id):
             answer = answers.get(t["turn_id"])
@@ -398,6 +772,10 @@ class InterviewService:
                     turn_id=t["turn_id"],
                     turn_index=t["turn_index"],
                     status=t["status"],
+                    turn_kind=t.get("turn_kind") or "question",
+                    parent_turn_id=t.get("parent_turn_id"),
+                    plan_index=_plan_index(t),
+                    clarifications=clarifications.get(t["turn_id"], []),
                     question_id=t["question_id"],
                     question_text=t["question_text"],
                     question_category=t["question_category"],
@@ -425,6 +803,21 @@ class InterviewService:
             ),
             None,
         )
+        state = _state(interview)
+        budget = state.get("time_budget_seconds")
+        if interview.started_at:
+            end_iso = interview.ended_at
+            elapsed = (
+                _seconds_between(interview.started_at, end_iso)
+                if end_iso
+                else _seconds_since(interview.started_at)
+            )
+        else:
+            elapsed = None
+        last = next(
+            (d for d in reversed(decisions) if d["actor"] == "orchestrator"),
+            None,
+        )
         return InterviewDetail(
             **summary(interview).model_dump(),
             turns=turns,
@@ -433,7 +826,99 @@ class InterviewService:
             pending_evaluations=sum(
                 1 for t in turns if t.evaluation and t.evaluation.status in {"pending", "running"}
             ),
+            orchestration=OrchestrationView(
+                adaptive=bool(state.get("adaptive")),
+                max_follow_ups_per_question=int(state.get("max_follow_ups_per_question", 0)),
+                follow_ups_used=sum(1 for t in turns if t.turn_kind != "question"),
+                time_budget_seconds=budget,
+                elapsed_seconds=elapsed,
+                time_left_seconds=max(0, budget - elapsed)
+                if budget is not None and elapsed is not None
+                else None,
+                target_difficulty=state.get("target_difficulty"),
+                difficulty_bounds=state.get("difficulty_bounds"),
+                plan_cursor=int(state.get("plan_cursor", 0)),
+            ),
+            coverage=_coverage(interview.plan, turns),
+            last_decision=_decision_view(last) if last else None,
         )
+
+
+def _seconds_between(start_iso: str, end_iso: str) -> int | None:
+    try:
+        start = datetime.fromisoformat(start_iso)
+        end = datetime.fromisoformat(end_iso)
+    except ValueError:
+        return None
+    return max(0, int((end - start).total_seconds()))
+
+
+def _coverage(plan: list[dict[str, Any]], turns: list[TurnView]) -> list[CoverageItem]:
+    """Per question type: planned vs asked/answered/assessed. A planned question that was
+    never assessed is reported as such, not as a weakness."""
+    from app.questions.metadata import DEFAULT_COMPETENCIES
+
+    categories: list[str] = []
+    for item in plan:
+        cat = item.get("category") or "general"
+        if cat not in categories:
+            categories.append(cat)
+    out: list[CoverageItem] = []
+    for cat in categories:
+        planned = sum(1 for item in plan if (item.get("category") or "general") == cat)
+        cat_turns = [t for t in turns if (t.question_category or "general") == cat]
+        items: dict[int, list[TurnView]] = {}
+        for t in cat_turns:
+            items.setdefault(t.plan_index if t.plan_index is not None else t.turn_index, []).append(
+                t
+            )
+        answered = assessed = 0
+        scores: list[int] = []
+        for group in items.values():
+            if any(t.status == "answered" for t in group):
+                answered += 1
+            group_assessed = False
+            for t in group:
+                ev = t.evaluation
+                if (
+                    ev
+                    and ev.status == "completed"
+                    and ev.result
+                    and ev.result.get("assessable", True)
+                ):
+                    score = ev.result.get("overall_score")
+                    if isinstance(score, int | float):
+                        scores.append(int(score))
+                        group_assessed = True
+            assessed += 1 if group_assessed else 0
+        out.append(
+            CoverageItem(
+                category=cat,
+                competencies=list(DEFAULT_COMPETENCIES.get(cat, [])),
+                planned=planned,
+                asked=sum(1 for t in cat_turns if t.turn_kind == "question"),
+                answered=answered,
+                assessed=assessed,
+                follow_ups=sum(1 for t in cat_turns if t.turn_kind != "question"),
+                average_score=round(sum(scores) / len(scores)) if scores else None,
+            )
+        )
+    return out
+
+
+def _decision_view(d: dict[str, Any]) -> DecisionView:
+    return DecisionView(
+        decision_id=d["decision_id"],
+        sequence=int(d["sequence"]),
+        actor=d["actor"],
+        action=d["action"],
+        reason_code=d["reason_code"],
+        reason=d["reason"],
+        from_turn_id=d.get("from_turn_id"),
+        to_turn_id=d.get("to_turn_id"),
+        signals=d.get("signals") or {},
+        created_at=d["created_at"],
+    )
 
 
 def summary(interview: InterviewRow) -> InterviewSummary:

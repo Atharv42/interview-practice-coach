@@ -401,6 +401,8 @@ export interface MockInterviewCompletedReport {
 
 export type InterviewStatus = "draft" | "active" | "completed" | "abandoned";
 export type InterviewTurnStatus = "asked" | "answered" | "skipped";
+export type InterviewTurnKind = "question" | "follow_up" | "clarification";
+export type DecisionAction = "start" | "next_question" | "follow_up" | "clarify" | "end";
 export type EvaluationStatus = "pending" | "running" | "completed" | "failed";
 export type InterviewType = "behavioral" | "technical" | "system_design" | "leadership" | "mixed";
 export type InterviewDifficulty = "junior" | "mid" | "senior" | "staff";
@@ -414,6 +416,52 @@ export interface CreateInterviewRequest {
   question_count: number;
   question_ids?: string[] | null;
   mode?: "text";
+  adaptive?: boolean;
+  max_follow_ups_per_question?: number;
+  /** Omit for a default from the plan; 0 = no limit. */
+  time_budget_minutes?: number | null;
+}
+
+export interface InterviewClarification {
+  request_text?: string | null;
+  response_text: string;
+  created_at: string;
+}
+
+export interface InterviewDecision {
+  decision_id: string;
+  sequence: number;
+  actor: "orchestrator" | "candidate";
+  action: DecisionAction;
+  reason_code: string;
+  reason: string;
+  from_turn_id?: string | null;
+  to_turn_id?: string | null;
+  signals: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface InterviewCoverageItem {
+  category: string;
+  competencies: string[];
+  planned: number;
+  asked: number;
+  answered: number;
+  assessed: number;
+  follow_ups: number;
+  average_score?: number | null;
+}
+
+export interface InterviewOrchestration {
+  adaptive: boolean;
+  max_follow_ups_per_question: number;
+  follow_ups_used: number;
+  time_budget_seconds?: number | null;
+  elapsed_seconds?: number | null;
+  time_left_seconds?: number | null;
+  target_difficulty?: string | null;
+  difficulty_bounds?: string[] | null;
+  plan_cursor: number;
 }
 
 export interface InterviewAnswer {
@@ -498,6 +546,10 @@ export interface InterviewTurn {
   turn_id: string;
   turn_index: number;
   status: InterviewTurnStatus;
+  turn_kind?: InterviewTurnKind;
+  parent_turn_id?: string | null;
+  plan_index?: number | null;
+  clarifications?: InterviewClarification[];
   question_id?: string | null;
   question_text: string;
   question_category?: string | null;
@@ -532,6 +584,9 @@ export interface InterviewDetail extends InterviewSummary {
   current_turn?: InterviewTurn | null;
   answered_count: number;
   pending_evaluations: number;
+  orchestration?: InterviewOrchestration | null;
+  coverage?: InterviewCoverageItem[];
+  last_decision?: InterviewDecision | null;
 }
 
 export interface InterviewListResponse {

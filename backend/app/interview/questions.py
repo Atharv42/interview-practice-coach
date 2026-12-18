@@ -49,6 +49,7 @@ def plan_item(q: dict[str, Any]) -> dict[str, Any]:
         "difficulty": q.get("difficulty"),
         "context_hint": q.get("context_hint") or "",
         "provenance": q["provenance"],
+        "target_duration_seconds": q.get("target_duration_seconds"),
     }
 
 
