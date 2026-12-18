@@ -387,7 +387,7 @@ def parse_resume(
     warnings: list[str] = []
     if not use_ai:
         return fields, "deterministic", warnings
-    if router is None or not router.is_configured():
+    if router is None or not router.is_configured:
         return fields, "deterministic", ["ai_structuring_not_configured"]
     from app.llm.base import LLMError, LLMRequest
 

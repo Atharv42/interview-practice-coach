@@ -266,7 +266,7 @@ def test_failed_evaluation_is_never_fabricated_and_can_be_retried(env):
     interview = _start(c, h, _create(c, h)["interview_id"])
     answer_id = _answer(c, h, interview).json()["turn"]["answer"]["answer_id"]
 
-    def broken(question, answer):
+    def broken(ctx):
         raise RuntimeError("provider down")
 
     runner = EvaluationJobRunner(repo.db, evaluator=broken)

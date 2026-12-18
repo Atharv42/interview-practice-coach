@@ -2120,3 +2120,28 @@ body {
 .prov-user_entered { background-color: #ecfeff; color: #155e75; }
 .life-approved { background-color: #ecfdf5; color: #047857; }
 .life-draft { background-color: #fffbeb; color: #92400e; }
+
+/* WP6 rubric feedback */
+.rubric-feedback { display: flex; flex-direction: column; gap: 10px; }
+.rubric-summary { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.rubric-score { font-size: 1.6rem; font-weight: 700; line-height: 1; }
+.rubric-score small { font-size: 0.75rem; font-weight: 500; color: #64748b; margin-left: 2px; }
+.rubric-score.band-strong { color: #047857; }
+.rubric-score.band-solid { color: #0369a1; }
+.rubric-score.band-developing { color: #b45309; }
+.rubric-score.band-weak { color: #b91c1c; }
+.rubric-band { font-weight: 600; color: #0f172a; }
+.rubric-meta { font-size: 0.75rem; }
+.rubric-warning { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: #92400e; background: #fffbeb; border-radius: 6px; padding: 6px 8px; }
+.rubric-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.rubric-table th, .rubric-table td { text-align: left; vertical-align: top; padding: 6px 8px; border-top: 1px solid var(--border); }
+.rubric-table th { width: 30%; font-weight: 600; color: #0f172a; }
+.rubric-weight { font-size: 0.7rem; font-weight: 400; }
+.rubric-dim-score { width: 110px; font-weight: 700; white-space: nowrap; }
+.rubric-cap { font-size: 0.68rem; font-weight: 500; color: #b45309; white-space: normal; }
+.rubric-evidence { display: flex; gap: 4px; align-items: baseline; color: #475569; font-style: italic; margin-top: 2px; }
+.rubric-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.rubric-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rubric-example summary { cursor: pointer; font-weight: 600; font-size: 0.82rem; }
+.severity-major { background: #fee2e2; color: #b91c1c; }
+.severity-minor { background: #fef3c7; color: #92400e; }

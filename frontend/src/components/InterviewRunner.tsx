@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../services/api";
+import { RubricFeedback } from "./RubricFeedback";
 import {
   InterviewDetail,
   InterviewDifficulty,
@@ -90,6 +91,10 @@ const EvaluationPanel: React.FC<{
         <span className="badge-subtle">{evaluation.rubric_version ?? "unversioned"}</span>
         {evaluation.version > 1 && <span className="badge-subtle">attempt {evaluation.version}</span>}
       </div>
+      {result.schema_version ? (
+        <RubricFeedback result={result} />
+      ) : (
+        <>
       {result.top_strengths && result.top_strengths.length > 0 && (
         <div>
           <div className="form-label">Strengths</div>
@@ -111,6 +116,8 @@ const EvaluationPanel: React.FC<{
         </div>
       )}
       {result.notice && <p className="text-muted interview-notice">{result.notice}</p>}
+        </>
+      )}
     </div>
   );
 };

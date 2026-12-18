@@ -1,9 +1,8 @@
-"""Answer evaluation used by the background job.
+"""Interim answer feedback, used when no LLM provider is configured.
 
-WP3 ships an *interim* evaluator built on the existing coaching engine (STAR structure and
-clarity heuristics, plus optional LLM enrichment through the WP2 provider layer). It is
-labelled ``rubric_version = "interim-coaching-v1"`` and ``is_verified_scoring = False``.
-WP6 replaces it with versioned rubric evaluation; the job/evaluation plumbing stays the same.
+Built on the original coaching engine (STAR structure and clarity heuristics). It is labelled
+``rubric_version = "interim-coaching-v1"`` and ``is_verified_scoring = False`` and never claims
+to be a rubric score. Rubric evaluation (WP6) lives in ``app.evaluation``.
 """
 
 from __future__ import annotations
@@ -25,8 +24,8 @@ class EvaluationOutcome:
     model: str | None = None
 
 
-def evaluate_answer(question_text: str, answer_text: str) -> EvaluationOutcome:
-    """Evaluate one text answer. Raises on unexpected errors so the job can retry."""
+def interim_evaluate(question_text: str, answer_text: str) -> EvaluationOutcome:
+    """Heuristic feedback for one text answer. Raises on unexpected errors so the job retries."""
     coaching = evaluate_coaching(transcript=answer_text, question_prompt=question_text)
     data = coaching.model_dump(mode="json")
     result = {

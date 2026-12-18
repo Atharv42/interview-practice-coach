@@ -16,8 +16,12 @@ from collections.abc import Callable
 
 from starlette.concurrency import run_in_threadpool
 
-from app.interview.evaluator import EvaluationOutcome, evaluate_answer
+from app.evaluation.evaluator import RubricEvaluator
+from app.evaluation.scoring import EvaluationContext
+from app.interview.evaluator import EvaluationOutcome
 from app.interview.repository import InterviewRepository, JobRepository
+from app.llm.router import get_llm_router
+from app.questions.repository import QuestionRepository
 from app.storage.database import Database, get_database
 
 logger = logging.getLogger(__name__)
@@ -25,7 +29,7 @@ logger = logging.getLogger(__name__)
 JOB_EVALUATE_ANSWER = "evaluate_answer"
 RETRY_BASE_SECONDS = 5.0
 
-Evaluator = Callable[[str, str], EvaluationOutcome]
+Evaluator = Callable[[EvaluationContext], EvaluationOutcome]
 
 
 class EvaluationJobRunner:
@@ -35,7 +39,25 @@ class EvaluationJobRunner:
         self.db = db or get_database()
         self.jobs = JobRepository(self.db)
         self.interviews = InterviewRepository(self.db)
-        self.evaluator = evaluator or evaluate_answer
+        self.questions = QuestionRepository(self.db)
+        self.evaluator = evaluator or RubricEvaluator(get_llm_router).evaluate
+
+    def _context(self, owner_id: str, turn: dict, answer: dict) -> EvaluationContext:
+        interview = self.interviews.get_interview(owner_id, answer["interview_id"])
+        question = (
+            self.questions.get(owner_id, turn["question_id"]) if turn.get("question_id") else None
+        ) or {}
+        return EvaluationContext(
+            question_text=turn["question_text"],
+            answer_text=answer["answer_text"],
+            question_type=turn.get("question_category") or question.get("question_type"),
+            difficulty=turn.get("difficulty") or (interview.difficulty if interview else None),
+            role_title=interview.role_title if interview else None,
+            expected_concepts=tuple(question.get("expected_concepts") or ()),
+            guidance=question.get("context_hint"),
+            owner_id=owner_id,
+            rubric_ref=question.get("rubric_ref"),
+        )
 
     def run_job(self, job_id: str) -> bool:
         """Claim and run one job. Returns True if this call ran it (success or failure)."""
@@ -66,7 +88,7 @@ class EvaluationJobRunner:
 
         self.interviews.set_evaluation_status(evaluation_id, "running")
         try:
-            outcome = self.evaluator(turn["question_text"], answer["answer_text"])
+            outcome = self.evaluator(self._context(owner_id, turn, answer))
         except Exception as exc:
             error_code = type(exc).__name__
             delay = RETRY_BASE_SECONDS * (2 ** max(0, int(job["attempts"]) - 1))
