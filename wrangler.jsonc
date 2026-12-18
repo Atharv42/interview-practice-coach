@@ -1,0 +1,12 @@
+// Cloudflare Workers Builds config used when the build runs from the repository root
+// (Root directory empty). It serves the frontend build output; there is no Worker code.
+// frontend/wrangler.jsonc is the same config for builds whose Root directory is `frontend`.
+// "name" must match the Worker name in the Cloudflare dashboard.
+{
+  "name": "interview-practice-coach",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./frontend/dist",
+    "not_found_handling": "single-page-application"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "interview-practice-coach",
+  "private": true,
+  "description": "Repository root build entry for Cloudflare Workers Builds. The app lives in frontend/; this file has no dependencies of its own.",
+  "scripts": {
+    "build": "npm --prefix frontend ci && npm --prefix frontend run build"
+  }
+}

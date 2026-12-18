@@ -228,3 +228,7 @@ __marimo__/
 # Dependencies
 node_modules/
 frontend/node_modules/
+
+# Cloudflare Workers Builds root shim (package.json / wrangler.jsonc at repo root)
+/node_modules/
+.wrangler/
