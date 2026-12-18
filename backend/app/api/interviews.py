@@ -1,4 +1,5 @@
-"""v2 interview API: setup, start, answer (idempotent), skip, next, end, evaluations."""
+"""v2 interview API: setup, start, answer (idempotent), skip, clarify, next (orchestrated),
+end, decision log, evaluations."""
 
 from __future__ import annotations
 
@@ -7,7 +8,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from app.config import load_settings
 from app.interview.jobs import EvaluationJobRunner
 from app.interview.models import (
+    ClarifyRequest,
     CreateInterviewRequest,
+    DecisionListResponse,
     EvaluationView,
     InterviewDetail,
     InterviewListResponse,
@@ -156,9 +159,49 @@ def skip_turn(
 
 
 @router.post(
+    "/{interview_id}/turns/{turn_id}/clarify",
+    response_model=InterviewDetail,
+    summary="Ask the interviewer to clarify the open question",
+)
+def clarify_turn(
+    interview_id: str,
+    turn_id: str,
+    payload: ClarifyRequest | None = None,
+    owner_id: str = Depends(get_current_owner),
+    repo: InterviewRepository = Depends(get_interview_repo),
+) -> InterviewDetail:
+    try:
+        return _service(repo).request_clarification(
+            owner_id,
+            interview_id,
+            turn_id,
+            payload.message if payload else None,
+            payload.expected_version if payload else None,
+        )
+    except InterviewError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/{interview_id}/decisions",
+    response_model=DecisionListResponse,
+    summary="Orchestrator decision log with reasons",
+)
+def list_decisions(
+    interview_id: str,
+    owner_id: str = Depends(get_current_owner),
+    repo: InterviewRepository = Depends(get_interview_repo),
+) -> DecisionListResponse:
+    try:
+        return DecisionListResponse(decisions=_service(repo).decisions(owner_id, interview_id))
+    except InterviewError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
     "/{interview_id}/next",
     response_model=InterviewDetail,
-    summary="Advance to the next question (completes after the last)",
+    summary="Let the orchestrator pick the next step (follow-up, clarify, next question, end)",
 )
 def next_question(
     interview_id: str,

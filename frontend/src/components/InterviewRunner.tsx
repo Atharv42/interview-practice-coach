@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Flag,
+  HelpCircle,
   Loader2,
   MessageSquareText,
   Play,
@@ -15,6 +16,7 @@ import {
 import { api } from "../services/api";
 import { RubricFeedback } from "./RubricFeedback";
 import {
+  InterviewCoverageItem,
   InterviewDetail,
   InterviewDifficulty,
   InterviewSummary,
@@ -41,6 +43,58 @@ const DIFFICULTIES: { value: InterviewDifficulty | ""; label: string }[] = [
 ];
 
 const POLL_INTERVAL_MS = 2000;
+const MAX_CLARIFY_CHARS = 500;
+
+const TURN_KIND_LABEL: Record<string, string> = {
+  follow_up: "Follow-up",
+  clarification: "Clarification",
+};
+
+function formatMinutes(seconds: number): string {
+  const minutes = Math.max(0, Math.round(seconds / 60));
+  return minutes === 1 ? "1 min" : `${minutes} min`;
+}
+
+const CoverageTable: React.FC<{ coverage: InterviewCoverageItem[] }> = ({ coverage }) => {
+  if (coverage.length === 0) return null;
+  return (
+    <div className="interview-coverage">
+      <div className="form-label">Coverage</div>
+      <table className="rubric-table">
+        <thead>
+          <tr>
+            <th>Area</th>
+            <th>Planned</th>
+            <th>Answered</th>
+            <th>Assessed</th>
+            <th>Follow-ups</th>
+            <th>Avg score</th>
+          </tr>
+        </thead>
+        <tbody>
+          {coverage.map((c) => (
+            <tr key={c.category}>
+              <td>
+                {c.category.replace("_", " ")}
+                {c.competencies.length > 0 && (
+                  <div className="text-muted interview-coverage-comp">{c.competencies.join(", ").replace(/_/g, " ")}</div>
+                )}
+              </td>
+              <td>{c.planned}</td>
+              <td>{c.answered}</td>
+              <td>{c.assessed}</td>
+              <td>{c.follow_ups}</td>
+              <td>{c.average_score ?? "Not assessed"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-muted interview-notice">
+        Not assessed means there was no scored evidence yet. It does not mean the area is weak.
+      </p>
+    </div>
+  );
+};
 const MAX_ANSWER_CHARS = 8000;
 
 function newIdempotencyKey(turnId: string): string {
@@ -129,6 +183,10 @@ export const InterviewRunner: React.FC = () => {
   const [interviewType, setInterviewType] = useState<InterviewType>("mixed");
   const [difficulty, setDifficulty] = useState<InterviewDifficulty | "">("");
   const [questionCount, setQuestionCount] = useState(5);
+  const [adaptive, setAdaptive] = useState(true);
+  const [timeLimit, setTimeLimit] = useState("");
+  const [clarifyText, setClarifyText] = useState("");
+  const [clarifyOpen, setClarifyOpen] = useState(false);
   const [answerText, setAnswerText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -213,6 +271,8 @@ export const InterviewRunner: React.FC = () => {
         interview_type: interviewType,
         difficulty: difficulty || null,
         question_count: questionCount,
+        adaptive,
+        time_budget_minutes: timeLimit.trim() === "" ? null : Number(timeLimit),
       });
       return api.interviewAction(created.interview_id, "start", created.version);
     });
@@ -241,6 +301,21 @@ export const InterviewRunner: React.FC = () => {
     });
   };
 
+  const handleClarify = () => {
+    if (!interview || !current) return;
+    void run(async () => {
+      const updated = await api.requestInterviewClarification(
+        interview.interview_id,
+        current.turn_id,
+        clarifyText,
+        interview.version
+      );
+      setClarifyText("");
+      setClarifyOpen(false);
+      return updated;
+    });
+  };
+
   const handleRetry = (answerId: string) => {
     if (!interview) return;
     void run(async () => {
@@ -252,6 +327,8 @@ export const InterviewRunner: React.FC = () => {
   const resetToSetup = () => {
     setInterview(null);
     setAnswerText("");
+    setClarifyText("");
+    setClarifyOpen(false);
     setError(null);
     void loadRecent();
   };
@@ -358,6 +435,36 @@ export const InterviewRunner: React.FC = () => {
                 />
               </div>
             </div>
+            <div className="interview-setup-row">
+              <div className="form-group">
+                <label className="form-label" htmlFor="iv-time">Time limit (minutes)</label>
+                <input
+                  id="iv-time"
+                  type="number"
+                  className="form-input"
+                  min={0}
+                  max={120}
+                  value={timeLimit}
+                  onChange={(e) => setTimeLimit(e.target.value)}
+                  placeholder="Auto (0 = no limit)"
+                />
+              </div>
+              <div className="form-group interview-setup-check">
+                <label className="form-label" htmlFor="iv-adaptive">
+                  <input
+                    id="iv-adaptive"
+                    type="checkbox"
+                    checked={adaptive}
+                    onChange={(e) => setAdaptive(e.target.checked)}
+                  />{" "}
+                  Adaptive interviewer
+                </label>
+                <span className="text-muted">
+                  Asks follow-ups on gaps, clarifies thin answers and adjusts difficulty one level
+                  either way.
+                </span>
+              </div>
+            </div>
             {error && (
               <div className="alert-error"><AlertCircle size={16} /> {error}</div>
             )}
@@ -395,6 +502,15 @@ export const InterviewRunner: React.FC = () => {
 
   const answeredTurns = interview.turns.filter((t) => t.status === "answered");
   const isFinished = interview.status === "completed" || interview.status === "abandoned";
+  const orchestration = interview.orchestration;
+  const planPosition = (current?.plan_index ?? orchestration?.plan_cursor ?? interview.current_turn_index) + 1;
+  const lastDecision = interview.last_decision;
+  const whyCurrent =
+    current && lastDecision && lastDecision.to_turn_id === current.turn_id && lastDecision.action !== "start"
+      ? lastDecision.reason
+      : null;
+  const currentKind = current?.turn_kind ?? "question";
+  const clarifications = current?.clarifications ?? [];
 
   // ---------------------------------------------------------------- active / finished
   return (
@@ -409,8 +525,11 @@ export const InterviewRunner: React.FC = () => {
           </div>
           <span className="text-muted">
             {isFinished
-              ? `${interview.answered_count} of ${interview.planned_question_count} answered`
-              : `Question ${interview.current_turn_index + 1} of ${interview.planned_question_count}`}
+              ? `${interview.answered_count} answered`
+              : `Question ${planPosition} of ${interview.planned_question_count}`}
+            {!isFinished && orchestration?.time_left_seconds != null &&
+              ` · about ${formatMinutes(orchestration.time_left_seconds)} left`}
+            {orchestration?.adaptive && ` · ${orchestration.follow_ups_used} follow-up(s)`}
           </span>
         </div>
 
@@ -431,10 +550,22 @@ export const InterviewRunner: React.FC = () => {
 
         {interview.status === "active" && current && (
           <div className="interview-question">
+            {currentKind !== "question" && (
+              <span className="badge-subtle interview-kind">{TURN_KIND_LABEL[currentKind] ?? currentKind}</span>
+            )}
             <p className="interview-question-text">{current.question_text}</p>
             <p className="text-muted interview-provenance">
               {current.question_category} · {current.difficulty} · source: {current.provenance}
             </p>
+            {whyCurrent && <p className="interview-why">Why this question: {whyCurrent}</p>}
+            {clarifications.map((c, i) => (
+              <div key={`c-${i}`} className="interview-clarification">
+                {c.request_text && <div className="text-muted">You asked: {c.request_text}</div>}
+                <div>
+                  <HelpCircle size={14} /> {c.response_text}
+                </div>
+              </div>
+            ))}
 
             {current.status === "asked" ? (
               <>
@@ -447,8 +578,33 @@ export const InterviewRunner: React.FC = () => {
                   placeholder="Type your answer…"
                   aria-label="Your answer"
                 />
+                {clarifyOpen && (
+                  <div className="interview-clarify-form">
+                    <input
+                      className="form-input"
+                      maxLength={MAX_CLARIFY_CHARS}
+                      value={clarifyText}
+                      onChange={(e) => setClarifyText(e.target.value)}
+                      placeholder="What is unclear? (optional)"
+                      aria-label="What is unclear"
+                    />
+                    <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={handleClarify}>
+                      Ask
+                    </button>
+                  </div>
+                )}
                 <div className="interview-actions">
                   <span className="text-muted">{answerText.length}/{MAX_ANSWER_CHARS}</span>
+                  {clarifications.length < 2 && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busy}
+                      onClick={() => setClarifyOpen((open) => !open)}
+                    >
+                      <HelpCircle size={16} /> Clarify
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-secondary"
@@ -478,8 +634,7 @@ export const InterviewRunner: React.FC = () => {
                     disabled={busy}
                     onClick={() => void run(() => api.interviewAction(interview.interview_id, "next", interview.version))}
                   >
-                    <ArrowRight size={16} />
-                    {interview.current_turn_index + 1 >= interview.planned_question_count ? " Finish interview" : " Next question"}
+                    <ArrowRight size={16} /> Continue
                   </button>
                 </div>
               </>
@@ -508,11 +663,16 @@ export const InterviewRunner: React.FC = () => {
             {answeredTurns.length} answered,{" "}
             {interview.turns.filter((t) => t.status === "skipped").length} skipped.
             {interview.pending_evaluations > 0 && " Some feedback is still being prepared."}
+            {lastDecision?.action === "end" && ` Ended: ${lastDecision.reason}`}
           </p>
+          <CoverageTable coverage={interview.coverage ?? []} />
           {interview.turns.map((t) => (
             <div key={t.turn_id} className="interview-summary-turn">
               <p className="interview-question-text">
                 {t.turn_index + 1}. {t.question_text}{" "}
+                {t.turn_kind && t.turn_kind !== "question" && (
+                  <span className="badge-subtle">{TURN_KIND_LABEL[t.turn_kind] ?? t.turn_kind}</span>
+                )}{" "}
                 <span className="badge-subtle">{t.status}</span>
               </p>
               {t.answer && <blockquote className="interview-answer-echo">{t.answer.answer_text}</blockquote>}

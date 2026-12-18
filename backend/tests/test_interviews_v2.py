@@ -87,7 +87,8 @@ def test_schema_v5_creates_interview_tables(env):
 def test_full_text_interview_happy_path(env):
     c = env["client"]
     h = _user(c, "alice@example.com")
-    created = _create(c, h)
+    # Fixed order: this test covers the linear state machine; adaptive flow is in WP7 tests.
+    created = _create(c, h, adaptive=False)
     assert created["status"] == "draft" and created["planned_question_count"] == 2
     assert created["turns"] == [] and created["current_turn"] is None
 

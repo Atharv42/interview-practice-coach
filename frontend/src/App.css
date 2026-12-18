@@ -2145,3 +2145,16 @@ body {
 .rubric-example summary { cursor: pointer; font-weight: 600; font-size: 0.82rem; }
 .severity-major { background: #fee2e2; color: #b91c1c; }
 .severity-minor { background: #fef3c7; color: #92400e; }
+
+/* WP7 adaptive orchestrator */
+.interview-kind { display: inline-block; margin-bottom: 6px; }
+.interview-why { font-size: 0.8rem; color: #475569; background: #f8fafc; border-left: 3px solid #94a3b8; padding: 6px 10px; margin: 0 0 12px; }
+.interview-clarification { font-size: 0.85rem; background: #f1f5f9; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
+.interview-clarification svg { vertical-align: -2px; }
+.interview-clarify-form { display: flex; gap: 8px; margin: 8px 0; }
+.interview-clarify-form .form-input { flex: 1; }
+.interview-setup-check { justify-content: flex-end; }
+.interview-setup-check input { margin-right: 4px; }
+.interview-coverage { margin: 12px 0; }
+.interview-coverage .rubric-table th { width: auto; }
+.interview-coverage-comp { font-size: 0.72rem; }

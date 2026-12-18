@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 InterviewStatus = Literal["draft", "active", "completed", "abandoned"]
 TurnStatus = Literal["asked", "answered", "skipped"]
+TurnKind = Literal["question", "follow_up", "clarification"]
+DecisionAction = Literal["start", "next_question", "follow_up", "clarify", "end"]
 EvaluationStatus = Literal["pending", "running", "completed", "failed"]
 InterviewType = Literal["behavioral", "technical", "system_design", "leadership", "mixed"]
 Difficulty = Literal["junior", "mid", "senior", "staff"]
@@ -31,6 +33,17 @@ class CreateInterviewRequest(BaseModel):
         description="Explicit questions to ask, in order (bank or your own, not retired).",
     )
     mode: Literal["text"] = "text"
+    adaptive: bool = Field(
+        default=True,
+        description="Adaptive follow-ups, clarifications and difficulty; false = fixed order.",
+    )
+    max_follow_ups_per_question: int = Field(default=1, ge=0, le=2)
+    time_budget_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        le=120,
+        description="Interview time budget. Omit for a default from the plan; 0 = no limit.",
+    )
 
 
 class TransitionRequest(BaseModel):
@@ -67,10 +80,71 @@ class EvaluationView(BaseModel):
     updated_at: str
 
 
+class ClarificationView(BaseModel):
+    """A clarification the candidate asked for on an open question."""
+
+    request_text: str | None = None
+    response_text: str
+    created_at: str
+
+
+class DecisionView(BaseModel):
+    """One logged orchestrator (or candidate) decision with its reason and input signals."""
+
+    decision_id: str
+    sequence: int
+    actor: Literal["orchestrator", "candidate"]
+    action: DecisionAction
+    reason_code: str
+    reason: str
+    from_turn_id: str | None = None
+    to_turn_id: str | None = None
+    signals: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class CoverageItem(BaseModel):
+    """Coverage of one planned question type. Unassessed is not the same as weak."""
+
+    category: str
+    competencies: list[str] = Field(default_factory=list)
+    planned: int
+    asked: int
+    answered: int
+    assessed: int
+    follow_ups: int
+    average_score: int | None = None
+
+
+class OrchestrationView(BaseModel):
+    adaptive: bool
+    max_follow_ups_per_question: int
+    follow_ups_used: int
+    time_budget_seconds: int | None = None
+    elapsed_seconds: int | None = None
+    time_left_seconds: int | None = None
+    target_difficulty: str | None = None
+    difficulty_bounds: list[str] | None = None
+    plan_cursor: int
+
+
+class ClarifyRequest(BaseModel):
+    message: str | None = Field(default=None, max_length=500)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+class DecisionListResponse(BaseModel):
+    decisions: list[DecisionView] = Field(default_factory=list)
+
+
 class TurnView(BaseModel):
     turn_id: str
     turn_index: int
     status: TurnStatus
+    turn_kind: TurnKind = "question"
+    parent_turn_id: str | None = None
+    plan_index: int | None = None
+    clarifications: list[ClarificationView] = Field(default_factory=list)
     question_id: str | None = None
     question_text: str
     question_category: str | None = None
@@ -105,6 +179,9 @@ class InterviewDetail(InterviewSummary):
     current_turn: TurnView | None = None
     answered_count: int = 0
     pending_evaluations: int = 0
+    orchestration: OrchestrationView | None = None
+    coverage: list[CoverageItem] = Field(default_factory=list)
+    last_decision: DecisionView | None = None
 
 
 class InterviewListResponse(BaseModel):

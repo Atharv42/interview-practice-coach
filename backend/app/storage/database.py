@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -678,6 +678,42 @@ class Database:
 
         seed_approved_bank(conn)
 
+    def _migration_v8_orchestrator(self, conn: ConnectionAdapter) -> None:
+        """Migration 8: adaptive orchestrator (turn kinds, decision log, orchestration state)."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS interview_decisions (
+                decision_id TEXT PRIMARY KEY,
+                interview_id TEXT NOT NULL REFERENCES interviews(interview_id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                reason_code TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                from_turn_id TEXT,
+                to_turn_id TEXT,
+                signals_json TEXT NOT NULL DEFAULT '{}',
+                request_text TEXT,
+                response_text TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE (interview_id, sequence)
+            )
+            """
+        )
+        turn_columns = (
+            ("turn_kind", "TEXT NOT NULL DEFAULT 'question'"),
+            ("parent_turn_id", "TEXT"),
+            ("plan_index", "INTEGER"),
+        )
+        for column, ddl in turn_columns:
+            if not self._has_column(conn, "interview_turns", column):
+                conn.execute(f"ALTER TABLE interview_turns ADD COLUMN {column} {ddl}")
+        if not self._has_column(conn, "interviews", "orchestration_json"):
+            conn.execute(
+                "ALTER TABLE interviews ADD COLUMN orchestration_json TEXT NOT NULL DEFAULT '{}'"
+            )
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -805,6 +841,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (5, Database._migration_v5_interview_core),
     (6, Database._migration_v6_job_context_resume),
     (7, Database._migration_v7_question_bank),
+    (8, Database._migration_v8_orchestrator),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard
