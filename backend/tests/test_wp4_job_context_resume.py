@@ -60,7 +60,8 @@ class FakeRouter:
         self.configured = configured
         self.requests = []
 
-    def is_configured(self) -> bool:
+    @property
+    def is_configured(self) -> bool:  # same shape as LLMRouter.is_configured
         return self.configured
 
     def generate_structured(self, request, schema):

@@ -424,7 +424,51 @@ export interface InterviewAnswer {
   created_at: string;
 }
 
+export interface RubricDimensionScore {
+  dimension: string;
+  label: string;
+  weight: number;
+  score: number | null;
+  status: "assessed" | "not_assessed" | "capped_no_evidence" | "capped_incorrect_claim";
+  rationale: string;
+  evidence: string[];
+}
+
+export interface IncorrectClaim {
+  quote: string;
+  issue: string;
+  severity: "major" | "minor";
+}
+
 export interface InterviewEvaluationResult {
+  // WP6 rubric result (scoring_method "rubric_llm" or "rubric_guard")
+  schema_version?: string;
+  rubric_id?: string;
+  rubric_title?: string;
+  scoring_method?: string;
+  assessable?: boolean;
+  overall_score?: number | null;
+  band?: "strong" | "solid" | "developing" | "weak" | null;
+  max_dimension_score?: number;
+  dimension_scores?: RubricDimensionScore[];
+  strengths?: string[];
+  weaknesses?: string[];
+  concepts_covered?: string[];
+  missing_concepts?: string[];
+  incorrect_claims?: IncorrectClaim[];
+  deduction_rationale?: string;
+  improved_answer_example?: string | null;
+  improved_answer_label?: string;
+  confidence?: "low" | "medium" | "high";
+  warnings?: string[];
+  structure_hints?: {
+    label: string;
+    word_count: number;
+    conciseness: string;
+    observations: string[];
+    star?: { situation: boolean; task: boolean; action: boolean; result: boolean };
+  } | null;
+  // Interim heuristic feedback (no LLM configured)
   top_strengths?: string[];
   areas_for_improvement?: string[];
   sample_polished_excerpt?: string | null;

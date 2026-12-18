@@ -146,7 +146,7 @@ class QuestionService:
         types = INTERVIEW_TYPE_MAP[req.interview_type]
 
         router = self.router_factory()
-        if router is None or not router.is_configured():
+        if router is None or not router.is_configured:
             return GenerateQuestionsResponse(
                 method="fallback",
                 questions=self._fallback(owner_id, req, difficulty),
