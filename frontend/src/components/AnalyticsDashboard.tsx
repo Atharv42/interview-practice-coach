@@ -310,7 +310,7 @@ export const AnalyticsDashboard: React.FC = () => {
             </button>
           </div>
           <p className="card-description">
-            Unsupervised principal component reduction capturing delivery mechanics (WPM, fillers, pauses, gaze, head stability).
+            Unsupervised principal component reduction capturing delivery mechanics (WPM, fillers, pauses, head stability).
           </p>
           {renderPcaScatterPlot()}
         </div>

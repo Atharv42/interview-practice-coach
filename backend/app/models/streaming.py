@@ -59,7 +59,10 @@ class LiveMetricsUpdate(BaseModel):
         0.0, ge=0.0, description="Duration of current ongoing pause interval if active"
     )
     centered_gaze_ratio: float | None = Field(
-        None, ge=0.0, le=1.0, description="Running centered gaze ratio"
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Deprecated (WP9): always null; eye gaze is no longer estimated",
     )
     head_stability_score: float | None = Field(
         None, ge=0.0, le=1.0, description="Running head posture stability score"
@@ -73,7 +76,7 @@ class DeliveryAlert(BaseModel):
     timestamp_seconds: float = Field(..., ge=0.0, description="Timestamp of alert trigger")
     alert_type: str = Field(
         ...,
-        description="Classification: rapid_pacing, extended_pause, off_center_gaze, face_missing",
+        description="Classification: rapid_pacing, extended_pause, face_missing",
     )
     message: str = Field(..., description="Actionable objective delivery reminder")
     severity: str = Field(default="info", description="Severity level: info, warning, caution")

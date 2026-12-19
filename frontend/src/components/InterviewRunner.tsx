@@ -20,6 +20,7 @@ import {
 import { api } from "../services/api";
 import { getTtsProvider, loadReadAloudPreference, saveReadAloudPreference } from "../services/tts";
 import { CommunicationPanel } from "./CommunicationPanel";
+import { PresentationPanel } from "./PresentationPanel";
 import { RubricFeedback } from "./RubricFeedback";
 import { VoiceAnswer } from "./VoiceAnswer";
 import {
@@ -64,6 +65,7 @@ const AnswerEcho: React.FC<{ answer: InterviewAnswer }> = ({ answer }) => (
       {answer.answer_text}
     </blockquote>
     {answer.communication && <CommunicationPanel metrics={answer.communication} />}
+    <PresentationPanel presentation={answer.presentation} hideWhenOff />
   </>
 );
 

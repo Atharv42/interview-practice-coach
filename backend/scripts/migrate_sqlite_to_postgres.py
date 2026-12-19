@@ -23,7 +23,8 @@ from app.storage.database import Database, mask_dsn  # noqa: E402
 
 # Interview domain (v5, decision log v8) and job context / resume / profile (v6) tables, copied
 # verbatim in foreign-key order. Questions (v7): the shared bank is re-seeded by the target's own
-# migration, so its rows conflict and are skipped; owner rows are copied.
+# migration, so its rows conflict and are skipped; owner rows are copied. Presentation consent
+# records (v10) are copied too.
 INTERVIEW_TABLES: tuple[tuple[str, str], ...] = (
     ("questions", "question_id"),
     ("job_contexts", "job_context_id"),
@@ -36,6 +37,7 @@ INTERVIEW_TABLES: tuple[tuple[str, str], ...] = (
     ("evaluations", "evaluation_id"),
     ("interview_decisions", "decision_id"),
     ("jobs", "job_id"),
+    ("presentation_consents", "consent_id"),
 )
 
 
@@ -151,8 +153,9 @@ def migrate_sqlite_to_target(
                 conn.execute(
                     """
                     INSERT INTO sessions (
-                        session_id, owner_id, title, notes, created_at, duration_seconds, language
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        session_id, owner_id, title, notes, created_at, duration_seconds,
+                        language, presentation_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (session_id) DO NOTHING
                     """,
                     (
@@ -163,6 +166,7 @@ def migrate_sqlite_to_target(
                         s["created_at"],
                         s.get("duration_seconds", 0.0),
                         s.get("language", "en"),
+                        s.get("presentation_json") or "{}",
                     ),
                 )
 

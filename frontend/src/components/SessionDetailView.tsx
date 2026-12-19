@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { SessionDetailResponse, CoachingEvaluationResponse } from "../types";
 import { api } from "../services/api";
+import { PresentationPanel } from "./PresentationPanel";
 
 interface SessionDetailViewProps {
   session: SessionDetailResponse;
@@ -239,31 +240,6 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
           </div>
         )}
 
-        {/* Metric 4: Centered Gaze (Experimental) */}
-        {visual && (
-          <div className="card metric-card">
-            <div className="metric-header">
-              <span className="metric-title">Centered Camera Gaze (Experimental)</span>
-              <Eye size={20} className="icon-primary" />
-            </div>
-            <div className="metric-value-row">
-              <span className="metric-primary-value">{Math.round(visual.centered_gaze_ratio * 100)}%</span>
-              <span className="metric-unit">of session</span>
-            </div>
-            <div
-              className={`metric-badge ${
-                visual.centered_gaze_ratio >= 0.70 ? "badge-green" : "badge-amber"
-              }`}
-            >
-              {visual.centered_gaze_ratio >= 0.70 ? "Experimental Proxy: Centered" : "Experimental Proxy: Intermittent"}
-            </div>
-            <p className="metric-description">
-              Face detected in <strong>{Math.round(visual.face_detected_ratio * 100)}%</strong> of frames.
-              Experimental 2D geometric proxy only — not clinical eye-tracking.
-            </p>
-          </div>
-        )}
-
         {/* Metric 5: Head Stability (Experimental) */}
         {visual && (
           <div className="card metric-card">
@@ -309,19 +285,10 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
           </div>
         )}
 
-        {audio && !visual && (
-          <div className="card metric-card">
-            <div className="metric-header">
-              <span className="metric-title">Visual Delivery Metrics (Beta)</span>
-              <Eye size={20} className="text-muted" />
-            </div>
-            <div className="metric-badge badge-subtle">Not Captured in Beta</div>
-            <p className="metric-description">
-              Client-side webcam landmark extraction is disabled in this staging beta build so
-              synthetic visual measurements are never fabricated.
-            </p>
-          </div>
-        )}
+        {/* Professional Presentation & Non-verbal Communication (WP9) */}
+        <div className="card metric-card" style={{ gridColumn: "1 / -1" }}>
+          <PresentationPanel presentation={session.presentation} />
+        </div>
 
         {!audio && !visual && (
           <div className="card empty-state-card text-center" style={{ gridColumn: "1 / -1", padding: "2rem" }}>
@@ -543,7 +510,7 @@ export const SessionDetailView: React.FC<SessionDetailViewProps> = ({
 
                 <div className="advice-card">
                   <div className="advice-card-title">
-                    <Eye size={14} /> Visual &amp; Eye Contact
+                    <Eye size={14} /> Presentation
                   </div>
                   <div className="advice-card-body">{coaching.delivery_advice.visual_feedback}</div>
                 </div>

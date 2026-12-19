@@ -22,6 +22,8 @@ import { api } from "../services/api";
 import { PracticeStreamV2 } from "../services/practiceStream";
 import { AudioMeter } from "./AudioMeter";
 import { requestPracticeMediaStream } from "../utils/media";
+import { usePresentationAnalysis } from "../hooks/usePresentationAnalysis";
+import { PresentationToggle } from "./PresentationToggle";
 import {
   CategorySummary,
   DeliveryAlert,
@@ -126,6 +128,24 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const presentation = usePresentationAnalysis("practice");
+  const presentationRef = useRef(presentation);
+  presentationRef.current = presentation;
+
+  // Attach consented presentation observations (if the feature was on) before showing results.
+  const finishSession = async (saved: SessionDetailResponse) => {
+    const submission = presentationRef.current.finish();
+    if (submission) {
+      try {
+        setProcessingStatus("Summarising presentation observations...");
+        const assessment = await api.attachPresentation(saved.session_id, submission);
+        saved = { ...saved, presentation: assessment };
+      } catch (e) {
+        console.warn("Presentation observations were not saved:", e);
+      }
+    }
+    onSessionCreated(saved);
+  };
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingChunkEncodesRef = useRef<Promise<void>[]>([]);
@@ -272,9 +292,9 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
               if (report.saved_to_db && report.session_id && report.audio_metrics) {
                 try {
                   const saved = await api.getSession(report.session_id);
+                  await finishSession(saved);
                   setIsProcessing(false);
                   setProcessingStatus("");
-                  onSessionCreated(saved);
                   return;
                 } catch (e) {
                   console.warn("Could not retrieve session from live stream report:", e);
@@ -331,6 +351,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
 
         if (audioBlob.size < 500) {
+          presentationRef.current.finish(); // discard: nothing is saved for this attempt
           setIsProcessing(false);
           setIsRecording(false);
           setErrorMessage(
@@ -368,6 +389,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
       };
 
       recorder.start(800); // 800ms chunks
+      if (hasCamera) presentation.start(videoRef.current);
       setIsRecording(true);
       setRecordingSeconds(0);
 
@@ -442,7 +464,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
         audio_words: audioAnalysis.words,
       });
 
-      onSessionCreated(savedSession);
+      await finishSession(savedSession);
     } catch (err: unknown) {
       setErrorMessage(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`
@@ -485,6 +507,12 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
               <Radio size={14} className="icon-primary" />
               <span>Real-Time Live Feedback (WebSocket)</span>
             </label>
+            <PresentationToggle
+              presentation={presentation}
+              context="practice"
+              disabled={isRecording || isProcessing || activeMode !== "live"}
+              cameraAvailable={hasCamera && Boolean(mediaStream?.getVideoTracks().length)}
+            />
             <span className="badge-subtle">Step 1 of 2</span>
           </div>
         </div>
@@ -645,7 +673,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
             {hasCamera && (
               <div className="framing-overlay">
                 <div className="framing-guide" title="Center face within guide for optimal delivery framing" />
-                <div className="framing-hint">Framing Guide: Center eyes within oval</div>
+                <div className="framing-hint">Framing guide: keep your head and shoulders inside the oval</div>
               </div>
             )}
 
@@ -740,10 +768,10 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
           <div className="privacy-callout">
             <HelpCircle size={16} />
             <span>
-              <strong>Beta Privacy &amp; Visual Tracking Notice:</strong> Raw video is never uploaded or
-              stored. Automated client-side landmark extraction is disabled in this beta build; the
-              camera preview acts as a live framing guide while spoken audio is transcribed and
-              analyzed.
+              <strong>Privacy:</strong> video is never uploaded or stored. Presentation feedback is
+              optional and off by default; when you turn it on (with consent) your camera is
+              analysed in this browser and only numeric summaries of head orientation, framing,
+              steadiness and hands are saved. Eye gaze is not measured.
             </span>
           </div>
         </div>

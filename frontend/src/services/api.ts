@@ -30,6 +30,11 @@ import {
   InterviewListResponse,
   SubmitAnswerResponse,
   VoiceTranscription,
+  PresentationAssessment,
+  PresentationConsent,
+  PresentationContext,
+  PresentationPolicy,
+  PresentationSubmission,
   CandidateProfile,
   FieldCorrection,
   JobContext,
@@ -585,11 +590,13 @@ export const api = {
     interviewId: string,
     turnId: string,
     audio: Blob,
-    filename = "answer.webm"
+    filename = "answer.webm",
+    presentation?: PresentationSubmission | null
   ): Promise<VoiceTranscription> {
     const form = new FormData();
     form.append("file", audio, filename);
     form.append("language", "en");
+    if (presentation) form.append("presentation", JSON.stringify(presentation));
     const res = await fetch(
       `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/turns/${encodeURIComponent(turnId)}/voice`,
       { method: "POST", headers: buildAuthHeaders(), body: form }
@@ -636,6 +643,55 @@ export const api = {
   // -------------------------------------------------------------------------
   // v2 job context, resumes, profile (WP4)
   // -------------------------------------------------------------------------
+
+  // ------------------------------------------------------------ presentation (WP9)
+  async getPresentationPolicy(): Promise<PresentationPolicy> {
+    const res = await fetch(`${API_BASE}/api/v2/presentation/policy`, {
+      headers: buildAuthHeaders(),
+    });
+    return handleResponse<PresentationPolicy>(res);
+  },
+
+  async grantPresentationConsent(
+    policyVersion: string,
+    context: PresentationContext,
+    interviewId?: string
+  ): Promise<PresentationConsent> {
+    const res = await fetch(`${API_BASE}/api/v2/presentation/consents`, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        policy_version: policyVersion,
+        context,
+        interview_id: interviewId ?? null,
+        accepted: true,
+      }),
+    });
+    return handleResponse<PresentationConsent>(res);
+  },
+
+  async withdrawPresentationConsent(consentId: string, erase = false): Promise<void> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/presentation/consents/${encodeURIComponent(consentId)}?erase=${erase}`,
+      { method: "DELETE", headers: buildAuthHeaders() }
+    );
+    await handleResponse<unknown>(res);
+  },
+
+  async attachPresentation(
+    sessionId: string,
+    submission: PresentationSubmission
+  ): Promise<PresentationAssessment> {
+    const res = await fetch(
+      `${API_BASE}/api/v2/presentation/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(submission),
+      }
+    );
+    return handleResponse<PresentationAssessment>(res);
+  },
 
   async listJobContexts(): Promise<JobContext[]> {
     const res = await fetch(`${API_BASE}/api/v2/job-contexts`, { headers: buildAuthHeaders() });

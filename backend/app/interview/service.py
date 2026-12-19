@@ -792,7 +792,7 @@ class InterviewService:
     def detail(self, owner_id: str, interview_id: str) -> InterviewDetail:
         interview = self._load(owner_id, interview_id)
         answers = self.repo.answers_for_interview(owner_id, interview_id)
-        communication = self.repo.voice_communication(
+        voice = self.repo.voice_details(
             owner_id, [a["session_id"] for a in answers.values() if a.get("session_id")]
         )
         evaluations = self.repo.latest_evaluations(owner_id, interview_id)
@@ -835,7 +835,8 @@ class InterviewService:
                         created_at=answer["created_at"],
                         voice_session_id=answer.get("session_id"),
                         transcript_edited=bool(answer.get("transcript_edited") or 0),
-                        communication=communication.get(answer.get("session_id") or ""),
+                        communication=voice.get(answer.get("session_id") or "", (None, None))[0],
+                        presentation=voice.get(answer.get("session_id") or "", (None, None))[1],
                     )
                     if answer
                     else None,

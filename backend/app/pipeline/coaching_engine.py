@@ -15,6 +15,7 @@ from app.models.coaching import (
     STARFrameworkAnalysis,
 )
 from app.models.visual import VisualMetrics
+from app.presentation.models import CATEGORY_LABEL, PresentationAssessment
 
 logger = logging.getLogger(__name__)
 
@@ -241,8 +242,31 @@ def _not_assessed(audio_metrics: AudioMetrics | None, metric: str) -> str | None
     return _NOT_ASSESSED_REASONS.get(state.reason or "", state.reason or "not measured")
 
 
+def presentation_feedback(
+    presentation: PresentationAssessment | None, visual_metrics: VisualMetrics | None
+) -> str:
+    """Presentation advice from consented observations; never uses eye gaze."""
+    if presentation is not None and presentation.state == "assessed":
+        dims = [d for d in presentation.dimensions if d.state == "assessed"]
+        review = [d.observation for d in dims if d.level == "worth_reviewing"]
+        typical = [d.observation for d in dims if d.level != "worth_reviewing"]
+        return " ".join((review + typical)[:3]) or "Presentation observations were recorded."
+    if presentation is not None and presentation.message and presentation.reason != "camera_off":
+        return f"{CATEGORY_LABEL} not assessed: {presentation.message}"
+    if visual_metrics is not None:
+        if visual_metrics.head_stability_score < 0.70:
+            return (
+                "Frequent head movement observed. "
+                "Stabilize your seated posture for a composed desktop presence."
+            )
+        return "Steady head posture observed."
+    return f"{CATEGORY_LABEL} not assessed: camera analysis was off."
+
+
 def generate_delivery_advice(
-    audio_metrics: AudioMetrics | None, visual_metrics: VisualMetrics | None
+    audio_metrics: AudioMetrics | None,
+    visual_metrics: VisualMetrics | None,
+    presentation: PresentationAssessment | None = None,
 ) -> DeliveryCoachingAdvice:
     """Synthesize acoustic and geometric indicators into actionable coaching feedback."""
     # 1. Pacing advice
@@ -316,27 +340,8 @@ def generate_delivery_advice(
     else:
         filler = "Filler breakdown not recorded."
 
-    # 4. Visual advice
-    if visual_metrics:
-        gaze_pct = visual_metrics.centered_gaze_ratio * 100
-        stability = visual_metrics.head_stability_score
-        if gaze_pct < 65.0:
-            visual = (
-                f"Your camera contact was intermittent ({gaze_pct:.0f}% centered). "
-                "Position your interview prompt window directly beneath your webcam lens."
-            )
-        elif stability < 0.70:
-            visual = (
-                "Frequent head movement observed. "
-                "Stabilize your seated posture for a composed desktop presence."
-            )
-        else:
-            visual = (
-                f"Strong camera gaze ({gaze_pct:.0f}%) and "
-                f"steady head posture ({stability:.2f} score)."
-            )
-    else:
-        visual = "Visual metrics not recorded."
+    # 4. Presentation advice (head orientation/framing/steadiness/hands; no gaze, no penalty)
+    visual = presentation_feedback(presentation, visual_metrics)
 
     # Overall summary derived dynamically from recorded metrics
     summary_parts: list[str] = []
@@ -344,10 +349,6 @@ def generate_delivery_advice(
         summary_parts.append(f"Pace averaged {audio_metrics.words_per_minute:.0f} WPM")
     if audio_metrics and not filler_gap:
         summary_parts.append(f"filler ratio {(audio_metrics.filler_words_ratio * 100):.1f}%")
-    if visual_metrics:
-        summary_parts.append(
-            f"experimental visual gaze centering {(visual_metrics.centered_gaze_ratio * 100):.0f}%"
-        )
     if summary_parts:
         summary = (
             "Observed session metrics: "
@@ -483,6 +484,7 @@ def evaluate_coaching(
     session_id: str | None = None,
     audio_metrics: AudioMetrics | None = None,
     visual_metrics: VisualMetrics | None = None,
+    presentation: PresentationAssessment | None = None,
 ) -> CoachingEvaluationResponse:
     """Comprehensive evaluation uniting STAR structure, content clarity, and delivery mechanics."""
     from app.config import load_settings
@@ -491,7 +493,7 @@ def evaluate_coaching(
     text = transcript or ""
     star_analysis = evaluate_star_framework(text)
     clarity = evaluate_content_clarity(text, audio_metrics)
-    delivery_advice = generate_delivery_advice(audio_metrics, visual_metrics)
+    delivery_advice = generate_delivery_advice(audio_metrics, visual_metrics, presentation)
     polished = generate_polished_excerpt(text)
 
     # Derive Top Strengths (strictly objective — no psychological or enthusiasm inferences)
@@ -505,8 +507,6 @@ def evaluate_coaching(
         strengths.append(
             f"Conversational speaking pace ({audio_metrics.words_per_minute:.0f} WPM)."
         )
-    if visual_metrics and visual_metrics.centered_gaze_ratio >= 0.75:
-        strengths.append("Experimental camera-cone gaze remained centered for most frames.")
     if not strengths:
         strengths.append("Completed practice recording with saved transcript for self-review.")
 

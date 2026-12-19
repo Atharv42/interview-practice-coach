@@ -34,6 +34,7 @@ def evaluate_interview_response(
     transcript = payload.transcript
     audio_metrics = payload.audio_metrics
     visual_metrics = payload.visual_metrics
+    presentation = None
     question_prompt = payload.question_prompt
 
     # If session_id is supplied, pull session data from storage scoped to owner_id
@@ -51,6 +52,7 @@ def evaluate_interview_response(
                 audio_metrics = session.audio_metrics
             if visual_metrics is None:
                 visual_metrics = session.visual_metrics
+            presentation = session.presentation
             if not question_prompt:
                 question_prompt = session.title
 
@@ -60,6 +62,7 @@ def evaluate_interview_response(
         session_id=payload.session_id,
         audio_metrics=audio_metrics,
         visual_metrics=visual_metrics,
+        presentation=presentation,
     )
 
 
@@ -92,4 +95,5 @@ def get_session_coaching(
         session_id=session.session_id,
         audio_metrics=session.audio_metrics,
         visual_metrics=session.visual_metrics,
+        presentation=session.presentation,
     )

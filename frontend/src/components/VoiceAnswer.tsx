@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, Keyboard, Loader2, Mic, RotateCcw, Square } from "lucide-react";
 import { ApiError, api } from "../services/api";
-import { VoiceTranscription } from "../types";
+import { PresentationSubmission, VoiceTranscription } from "../types";
+import { usePresentationAnalysis } from "../hooks/usePresentationAnalysis";
 import { AudioMeter } from "./AudioMeter";
 import { CommunicationPanel } from "./CommunicationPanel";
+import { PresentationPanel } from "./PresentationPanel";
+import { PresentationToggle } from "./PresentationToggle";
 
 const MAX_RECORD_SECONDS = 300;
 const MAX_ANSWER_CHARS = 8000;
@@ -47,6 +50,11 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const presentation = usePresentationAnalysis("interview", interviewId);
+  const presentationRef = useRef(presentation);
+  presentationRef.current = presentation;
+  const [cameraNotice, setCameraNotice] = useState<string | null>(null);
 
   const releaseMic = useCallback(() => {
     if (timerRef.current) {
@@ -68,11 +76,28 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
   }, [turnId]);
   useEffect(() => releaseMic, [releaseMic]);
 
-  const upload = async (blob: Blob, mimeType: string) => {
+  // Camera preview + in-browser analysis while recording, only when the candidate turned it on.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (phase !== "recording" || !video || !stream || stream.getVideoTracks().length === 0) return;
+    video.srcObject = stream;
+    const begin = () => presentationRef.current.start(video);
+    video.addEventListener("loadeddata", begin, { once: true });
+    void video.play().catch(() => undefined);
+    return () => video.removeEventListener("loadeddata", begin);
+  }, [phase, stream]);
+
+  const upload = async (blob: Blob, mimeType: string, observations: PresentationSubmission | null) => {
     setPhase("transcribing");
     try {
       const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "webm";
-      const result = await api.transcribeVoiceAnswer(interviewId, turnId, blob, `answer.${ext}`);
+      const result = await api.transcribeVoiceAnswer(
+        interviewId,
+        turnId,
+        blob,
+        `answer.${ext}`,
+        observations
+      );
       setTake(result);
       setText(result.transcript);
       setPhase("review");
@@ -90,11 +115,23 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
       return;
     }
     setPhase("requesting");
+    setCameraNotice(null);
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     let media: MediaStream;
     try {
-      media = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      if (presentation.enabled) {
+        try {
+          media = await navigator.mediaDevices.getUserMedia({
+            audio,
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+          });
+        } catch {
+          setCameraNotice("Camera unavailable, so presentation is not assessed for this answer.");
+          media = await navigator.mediaDevices.getUserMedia({ audio });
+        }
+      } else {
+        media = await navigator.mediaDevices.getUserMedia({ audio });
+      }
     } catch {
       setError({
         message: "Microphone access was blocked. Allow it in the browser's site settings, or type your answer.",
@@ -104,7 +141,8 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
       return;
     }
     const mimeType = pickMimeType();
-    const recorder = mimeType ? new MediaRecorder(media, { mimeType }) : new MediaRecorder(media);
+    const audioOnly = new MediaStream(media.getAudioTracks()); // video is never recorded
+    const recorder = mimeType ? new MediaRecorder(audioOnly, { mimeType }) : new MediaRecorder(audioOnly);
     chunksRef.current = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
@@ -112,13 +150,14 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
     recorder.onstop = () => {
       const type = recorder.mimeType || mimeType || "audio/webm";
       const blob = new Blob(chunksRef.current, { type });
+      const observations = presentationRef.current.finish();
       releaseMic();
       if (blob.size < 1000) {
         setError({ message: "The recording was empty. Record again and speak for a few seconds.", code: "no_speech" });
         setPhase("idle");
         return;
       }
-      void upload(blob, type);
+      void upload(blob, type, observations);
     };
     recorderRef.current = recorder;
     setStream(media);
@@ -166,6 +205,12 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
           <button type="button" className="btn-primary" disabled={busy || phase === "requesting"} onClick={() => void start()}>
             {phase === "requesting" ? <Loader2 size={16} className="spinner" /> : <Mic size={16} />} Record answer
           </button>
+          <PresentationToggle
+            presentation={presentation}
+            context="interview"
+            interviewId={interviewId}
+            disabled={busy || phase === "requesting"}
+          />
           <span className="text-muted">
             Turn-based: speak your full answer, then stop. You can check the transcript before sending. Limit{" "}
             {MAX_RECORD_SECONDS / 60} minutes.
@@ -180,6 +225,15 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
           <div className="voice-meter">
             <AudioMeter stream={stream} isRecording />
           </div>
+          {stream && stream.getVideoTracks().length > 0 && (
+            <video
+              ref={videoRef}
+              className="voice-camera-preview"
+              muted
+              playsInline
+              aria-label="Camera preview (analysed in your browser, not recorded)"
+            />
+          )}
           <button type="button" className="btn-primary" onClick={stop}>
             <Square size={16} /> Stop
           </button>
@@ -206,6 +260,8 @@ export const VoiceAnswer: React.FC<VoiceAnswerProps> = ({
             onChange={(e) => setText(e.target.value)}
           />
           <CommunicationPanel metrics={take.communication} />
+          {cameraNotice && <p className="text-muted">{cameraNotice}</p>}
+          <PresentationPanel presentation={take.presentation} hideWhenOff />
           <div className="interview-actions">
             <span className="text-muted">{take.duration_seconds.toFixed(0)}s recorded</span>
             <button type="button" className="btn-secondary" disabled={busy} onClick={recordAgain}>

@@ -259,14 +259,13 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
   // Compute aggregate stats across completed questions (only averaging captured modalities)
   const computeAggregates = () => {
     if (completedResults.length === 0) {
-      return { avgWpm: 0, avgFillers: "0.0", avgGaze: null as number | null, totalDuration: 0 };
+      return { avgWpm: 0, avgFillers: "0.0", presentationAssessed: 0, totalDuration: 0 };
     }
     let totalWpm = 0;
     let wpmCount = 0;
     let totalFillers = 0;
     let fillerCount = 0;
-    let totalGaze = 0;
-    let gazeCount = 0;
+    let presentationAssessed = 0;
     let totalDuration = 0;
 
     completedResults.forEach((r) => {
@@ -276,9 +275,8 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
         totalFillers += r.session.audio_metrics.filler_words_ratio * 100;
         fillerCount += 1;
       }
-      if (r.session.visual_metrics) {
-        totalGaze += r.session.visual_metrics.centered_gaze_ratio * 100;
-        gazeCount += 1;
+      if (r.session.presentation?.state === "assessed") {
+        presentationAssessed += 1;
       }
       totalDuration += r.session.duration_seconds || 0;
     });
@@ -286,7 +284,7 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
     return {
       avgWpm: wpmCount > 0 ? Math.round(totalWpm / wpmCount) : 0,
       avgFillers: fillerCount > 0 ? (totalFillers / fillerCount).toFixed(1) : "0.0",
-      avgGaze: gazeCount > 0 ? Math.round(totalGaze / gazeCount) : null,
+      presentationAssessed,
       totalDuration: Math.round(totalDuration),
     };
   };
@@ -424,9 +422,11 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
             <div className="aggregate-pill">
               <Eye size={20} className="text-emerald-600" />
               <div>
-                <div className="aggregate-label">Camera Centering (Exp.)</div>
+                <div className="aggregate-label">Presentation feedback</div>
                 <div className="aggregate-value">
-                  {aggregates.avgGaze !== null ? `${aggregates.avgGaze}%` : "Disabled (Beta)"}
+                  {aggregates.presentationAssessed > 0
+                    ? `${aggregates.presentationAssessed} of ${completedResults.length} answers`
+                    : "Not assessed"}
                 </div>
               </div>
             </div>
@@ -453,7 +453,7 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
           <div className="scorecard-responses-list">
             {completedResults.map((result, idx) => {
               const audio = result.session.audio_metrics;
-              const visual = result.session.visual_metrics;
+              const presentation = result.session.presentation;
               return (
                 <div key={idx} className="scorecard-response-item">
                   <div className="response-header">
@@ -486,8 +486,8 @@ export const MockInterviewStudio: React.FC<MockInterviewStudioProps> = ({
                       <strong>Fillers:</strong> {audio ? `${audio.filler_words_count} words` : "N/A"}
                     </span>
                     <span className="strip-metric">
-                      <strong>Eye Contact:</strong>{" "}
-                      {visual ? `${Math.round(visual.centered_gaze_ratio * 100)}% (Exp.)` : "Not captured"}
+                      <strong>Presentation:</strong>{" "}
+                      {presentation?.state === "assessed" ? "Assessed" : "Not assessed"}
                     </span>
                   </div>
 

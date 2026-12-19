@@ -26,6 +26,8 @@ from app.pipeline.analytics import (
     compute_pca_and_clustering,
     extract_session_feature_vector,
 )
+from app.presentation.consent import stored_assessment
+from app.presentation.models import PresentationAssessment
 from app.storage.database import Database, get_database
 
 
@@ -45,6 +47,13 @@ COMMUNICATION_FIELDS = (
     "audio_quality",
     "metric_states",
 )
+
+
+def _row_value(row: Any, key: str) -> Any:
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return None
 
 
 def _communication_fields(row: Any) -> dict[str, Any]:
@@ -70,11 +79,15 @@ class SessionRepository:
         self,
         request: SessionCreateRequest,
         owner_id: str = "local",
+        presentation: PresentationAssessment | None = None,
     ) -> SessionDetailResponse:
         """Create and persist a new practice session and its extracted metrics.
 
         Calculates a consolidated multimodal feature vector and stores all metrics
         transactionally. Strictly preserves privacy: no raw media files are stored.
+
+        ``presentation`` must already be consent-checked and aggregated by the caller
+        (``resolve_presentation``); ``request.presentation`` (raw windows) is never stored.
         """
         # 1. Resolve session ID
         session_id = (request.session_id or "").strip()
@@ -161,8 +174,9 @@ class SessionRepository:
             conn.execute(
                 """
                 INSERT INTO sessions (
-                    session_id, owner_id, title, notes, created_at, duration_seconds, language
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    session_id, owner_id, title, notes, created_at, duration_seconds, language,
+                    presentation_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -172,6 +186,7 @@ class SessionRepository:
                     created_at,
                     duration_seconds,
                     language,
+                    presentation.model_dump_json() if presentation is not None else "{}",
                 ),
             )
 
@@ -330,8 +345,21 @@ class SessionRepository:
             audio_segments=audio_segments,
             audio_words=audio_words,
             visual_metrics=visual_metrics,
+            presentation=presentation or stored_assessment(None),
             feature_vector=feature_vector,
         )
+
+    def attach_presentation(
+        self, session_id: str, owner_id: str, presentation: PresentationAssessment
+    ) -> bool:
+        """Store a consent-checked presentation summary on a recording that has none yet."""
+        with self.db.connection() as conn:
+            cur = conn.execute(
+                "UPDATE sessions SET presentation_json = ? WHERE session_id = ? AND owner_id = ? "
+                "AND (presentation_json IS NULL OR presentation_json = '{}')",
+                (presentation.model_dump_json(), session_id, owner_id),
+            )
+            return cur.rowcount == 1
 
     def get_session(self, session_id: str, owner_id: str = "local") -> SessionDetailResponse | None:
         """Retrieve detailed session metrics by unique identifier scoped to owner_id."""
@@ -457,6 +485,7 @@ class SessionRepository:
                 created_at=sess_row["created_at"],
                 duration_seconds=sess_row["duration_seconds"],
                 language=sess_row["language"],
+                presentation=stored_assessment(_row_value(sess_row, "presentation_json")),
                 has_audio=has_audio,
                 has_visual=has_visual,
                 transcript=transcript,

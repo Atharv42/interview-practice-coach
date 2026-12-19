@@ -232,3 +232,6 @@ frontend/node_modules/
 # Cloudflare Workers Builds root shim (package.json / wrangler.jsonc at repo root)
 /node_modules/
 .wrangler/
+
+# WP9: presentation analyser assets fetched at build time (scripts/fetch-mediapipe-assets.mjs)
+frontend/public/mediapipe/

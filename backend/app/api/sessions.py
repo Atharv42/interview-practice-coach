@@ -11,6 +11,7 @@ from app.models.session import (
     SessionDetailResponse,
     SessionListResponse,
 )
+from app.presentation.consent import resolve_presentation
 from app.security import get_current_owner
 from app.storage.session_repository import (
     SessionAlreadyExistsError,
@@ -43,8 +44,9 @@ def create_session(
     owner_id: str = Depends(get_current_owner),
 ) -> SessionDetailResponse:
     """Persist session metadata and delivery mechanics scoped to owner_id."""
+    presentation = resolve_presentation(repo.db, owner_id, payload.presentation, "practice")
     try:
-        return repo.create_session(payload, owner_id=owner_id)
+        return repo.create_session(payload, owner_id=owner_id, presentation=presentation)
     except SessionAlreadyExistsError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
