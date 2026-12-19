@@ -171,7 +171,11 @@ def evaluate_content_clarity(
         )
 
     # Filler density
-    if audio_metrics is not None and audio_metrics.total_words > 0:
+    if (
+        audio_metrics is not None
+        and audio_metrics.total_words > 0
+        and not _not_assessed(audio_metrics, "fillers")
+    ):
         filler_pct = round(audio_metrics.filler_words_ratio * 100, 1)
     else:
         # Heuristic count from text
@@ -221,12 +225,31 @@ def evaluate_content_clarity(
     )
 
 
+_NOT_ASSESSED_REASONS = {
+    "no_speech": "no speech was detected",
+    "insufficient_sample": "the answer was too short to measure reliably",
+}
+
+
+def _not_assessed(audio_metrics: AudioMetrics | None, metric: str) -> str | None:
+    """Reason a metric was not assessed (WP8 metric_states), or None when it was measured."""
+    if audio_metrics is None:
+        return None
+    state = audio_metrics.metric_states.get(metric)
+    if state is None or state.state == "assessed":
+        return None
+    return _NOT_ASSESSED_REASONS.get(state.reason or "", state.reason or "not measured")
+
+
 def generate_delivery_advice(
     audio_metrics: AudioMetrics | None, visual_metrics: VisualMetrics | None
 ) -> DeliveryCoachingAdvice:
     """Synthesize acoustic and geometric indicators into actionable coaching feedback."""
     # 1. Pacing advice
-    if audio_metrics:
+    pace_gap = _not_assessed(audio_metrics, "pace")
+    if pace_gap:
+        pacing = f"Pace was not assessed: {pace_gap}."
+    elif audio_metrics:
         wpm = audio_metrics.words_per_minute
         if wpm > 165.0:
             pacing = (
@@ -248,7 +271,10 @@ def generate_delivery_advice(
         pacing = "Pacing metrics were not recorded for this session."
 
     # 2. Pause advice
-    if audio_metrics:
+    pause_gap = _not_assessed(audio_metrics, "pauses")
+    if pause_gap:
+        pause = f"Pauses were not assessed: {pause_gap}."
+    elif audio_metrics:
         longest = audio_metrics.longest_pause_duration_seconds
         avg_pause = audio_metrics.average_pause_duration_seconds
         if longest >= 3.5:
@@ -271,7 +297,10 @@ def generate_delivery_advice(
         pause = "Pause distribution not recorded."
 
     # 3. Filler advice
-    if audio_metrics:
+    filler_gap = _not_assessed(audio_metrics, "fillers")
+    if filler_gap:
+        filler = f"Filler words were not assessed: {filler_gap}."
+    elif audio_metrics:
         ratio_pct = audio_metrics.filler_words_ratio * 100
         breakdown = audio_metrics.filler_words_breakdown
         top_word = max(breakdown, key=breakdown.get) if breakdown else None
@@ -311,8 +340,9 @@ def generate_delivery_advice(
 
     # Overall summary derived dynamically from recorded metrics
     summary_parts: list[str] = []
-    if audio_metrics:
+    if audio_metrics and not pace_gap:
         summary_parts.append(f"Pace averaged {audio_metrics.words_per_minute:.0f} WPM")
+    if audio_metrics and not filler_gap:
         summary_parts.append(f"filler ratio {(audio_metrics.filler_words_ratio * 100):.1f}%")
     if visual_metrics:
         summary_parts.append(
@@ -470,7 +500,8 @@ def evaluate_coaching(
         strengths.append("Included explicit action verbs and outcome phrasing.")
     if clarity.filler_density_percent <= 3.0 and clarity.word_count > 0:
         strengths.append("Low filler-word density relative to spoken word count.")
-    if audio_metrics and 125.0 <= audio_metrics.words_per_minute <= 165.0:
+    pace_measured = audio_metrics is not None and not _not_assessed(audio_metrics, "pace")
+    if pace_measured and 125.0 <= audio_metrics.words_per_minute <= 165.0:
         strengths.append(
             f"Conversational speaking pace ({audio_metrics.words_per_minute:.0f} WPM)."
         )
@@ -490,7 +521,7 @@ def evaluate_coaching(
             "Spend the first 15 seconds establishing the business context "
             "and problem before jumping into action."
         )
-    if audio_metrics and audio_metrics.words_per_minute > 165.0:
+    if pace_measured and audio_metrics.words_per_minute > 165.0:
         improvements.append("Slow speaking pace by ~15 WPM on key technical points.")
     if clarity.filler_density_percent > 4.0:
         improvements.append(

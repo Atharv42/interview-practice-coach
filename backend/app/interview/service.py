@@ -145,6 +145,18 @@ class ConflictError(InterviewError):
     status_code = 409
 
 
+class UnprocessableError(InterviewError):
+    status_code = 422
+
+
+class UnavailableError(InterviewError):
+    status_code = 503
+
+
+class TooLargeError(InterviewError):
+    status_code = 413
+
+
 class InterviewService:
     def __init__(self, repo: InterviewRepository) -> None:
         self.repo = repo
@@ -314,8 +326,14 @@ class InterviewService:
         answer_text: str,
         idempotency_key: str | None,
         expected: int | None,
+        voice_session_id: str | None = None,
     ) -> tuple[bool, str | None, InterviewDetail]:
-        """Returns (replayed, job_id_to_kick, detail)."""
+        """Returns (replayed, job_id_to_kick, detail).
+
+        With ``voice_session_id`` the answer is a voice answer: the recording was transcribed by
+        ``transcribe_voice`` and ``answer_text`` is that transcript, possibly corrected by the
+        candidate (recorded as ``transcript_edited``; the original stays with the recording).
+        """
         if not idempotency_key or not IDEMPOTENCY_KEY_RE.match(idempotency_key):
             raise InterviewError(
                 "idempotency_key_required",
@@ -339,6 +357,21 @@ class InterviewService:
         if turn["turn_index"] != interview.current_turn_index or turn["status"] != "asked":
             raise ConflictError("turn_not_open", "This question is no longer open for answers.")
 
+        input_mode = "text"
+        transcript_edited = 0
+        if voice_session_id:
+            original = self.repo.voice_transcript(owner_id, voice_session_id, interview_id, turn_id)
+            if original is None:
+                raise NotFoundError(
+                    "voice_recording_not_found", "That voice recording was not found."
+                )
+            if self.repo.session_in_use(voice_session_id):
+                raise ConflictError(
+                    "voice_recording_used", "That voice recording already answered a question."
+                )
+            input_mode = "voice"
+            transcript_edited = int(" ".join(original.split()) != " ".join(text.split()))
+
         answer = {
             "answer_id": new_id("ans"),
             "interview_id": interview_id,
@@ -352,8 +385,9 @@ class InterviewService:
                     """
                     INSERT INTO answers (
                         answer_id, interview_id, turn_id, owner_id, idempotency_key,
-                        input_mode, answer_text, word_count, created_at
-                    ) VALUES (?, ?, ?, ?, ?, 'text', ?, ?, ?)
+                        input_mode, answer_text, word_count, session_id, transcript_edited,
+                        created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         answer["answer_id"],
@@ -361,8 +395,11 @@ class InterviewService:
                         turn_id,
                         owner_id,
                         idempotency_key,
+                        input_mode,
                         text,
                         len(text.split()),
+                        voice_session_id if input_mode == "voice" else None,
+                        transcript_edited,
                         now,
                     ),
                 )
@@ -390,6 +427,8 @@ class InterviewService:
                     return True, None, replay
                 raise ConflictError("turn_not_open", "This question was already answered.") from exc
             raise
+        if input_mode == "voice":
+            self.repo.delete_unused_voice_takes(owner_id, interview_id, turn_id)
         return False, job_id, self.detail(owner_id, interview_id)
 
     def _replay(
@@ -430,6 +469,7 @@ class InterviewService:
             if cur.rowcount != 1:
                 raise ConflictError("turn_not_open", "This question is no longer open.")
             self._cas(conn, interview)
+        self.repo.delete_unused_voice_takes(owner_id, interview_id, turn_id)
         return self.detail(owner_id, interview_id)
 
     def advance(self, owner_id: str, interview_id: str, expected: int | None) -> InterviewDetail:
@@ -704,6 +744,7 @@ class InterviewService:
                     else "You abandoned the interview.",
                     signals={"plan_index": _state(interview).get("plan_cursor", 0)},
                 )
+        self.repo.delete_unused_voice_takes(owner_id, interview_id)
         return self.detail(owner_id, interview_id)
 
     def retry_evaluation(self, owner_id: str, answer_id: str) -> tuple[str | None, EvaluationView]:
@@ -751,6 +792,9 @@ class InterviewService:
     def detail(self, owner_id: str, interview_id: str) -> InterviewDetail:
         interview = self._load(owner_id, interview_id)
         answers = self.repo.answers_for_interview(owner_id, interview_id)
+        communication = self.repo.voice_communication(
+            owner_id, [a["session_id"] for a in answers.values() if a.get("session_id")]
+        )
         evaluations = self.repo.latest_evaluations(owner_id, interview_id)
         decisions = self.repo.list_decisions(owner_id, interview_id)
         clarifications: dict[str, list[ClarificationView]] = {}
@@ -789,6 +833,9 @@ class InterviewService:
                         answer_text=answer["answer_text"],
                         word_count=answer["word_count"],
                         created_at=answer["created_at"],
+                        voice_session_id=answer.get("session_id"),
+                        transcript_edited=bool(answer.get("transcript_edited") or 0),
+                        communication=communication.get(answer.get("session_id") or ""),
                     )
                     if answer
                     else None,

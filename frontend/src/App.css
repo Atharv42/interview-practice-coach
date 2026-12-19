@@ -2158,3 +2158,26 @@ body {
 .interview-coverage { margin: 12px 0; }
 .interview-coverage .rubric-table th { width: auto; }
 .interview-coverage-comp { font-size: 0.72rem; }
+
+/* WP8: voice answers, read-aloud, communication observations */
+.interview-question-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.answer-mode { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; margin-bottom: 10px; }
+.answer-mode-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; background: var(--bg-card); border: none; cursor: pointer; font-size: 0.85rem; color: var(--text-muted); }
+.answer-mode-tab.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+.voice-answer { display: flex; flex-direction: column; gap: 10px; margin-bottom: 8px; }
+.voice-answer .alert-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.voice-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 0.85rem; }
+.voice-recording { background: var(--danger-light); border-radius: var(--radius-md); padding: 10px 12px; }
+.voice-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: voice-pulse 1.2s ease-in-out infinite; }
+.voice-timer { font-variant-numeric: tabular-nums; font-weight: 600; }
+.voice-meter { flex: 1; min-width: 120px; }
+.voice-review { display: flex; flex-direction: column; gap: 8px; }
+@keyframes voice-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .voice-dot { animation: none; } }
+.communication-panel { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin: 8px 0; font-size: 0.85rem; background: var(--bg-app); }
+.communication-header { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.communication-table { width: 100%; border-collapse: collapse; }
+.communication-table th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; width: 1%; }
+.communication-table td { padding: 3px 0; }
+.metric-not-assessed { display: inline-block; border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 0 6px; color: var(--text-muted); font-style: italic; }
+.communication-note { font-size: 0.75rem; margin: 6px 0 0; }

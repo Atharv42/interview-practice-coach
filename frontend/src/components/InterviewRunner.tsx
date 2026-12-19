@@ -10,12 +10,20 @@ import {
   MessageSquareText,
   Play,
   RefreshCw,
+  Keyboard,
+  Mic,
   SkipForward,
+  Volume2,
+  VolumeX,
   XCircle,
 } from "lucide-react";
 import { api } from "../services/api";
+import { getTtsProvider, loadReadAloudPreference, saveReadAloudPreference } from "../services/tts";
+import { CommunicationPanel } from "./CommunicationPanel";
 import { RubricFeedback } from "./RubricFeedback";
+import { VoiceAnswer } from "./VoiceAnswer";
 import {
+  InterviewAnswer,
   InterviewCoverageItem,
   InterviewDetail,
   InterviewDifficulty,
@@ -44,6 +52,20 @@ const DIFFICULTIES: { value: InterviewDifficulty | ""; label: string }[] = [
 
 const POLL_INTERVAL_MS = 2000;
 const MAX_CLARIFY_CHARS = 500;
+
+const AnswerEcho: React.FC<{ answer: InterviewAnswer }> = ({ answer }) => (
+  <>
+    <blockquote className="interview-answer-echo">
+      {answer.input_mode === "voice" && (
+        <span className="badge-subtle">
+          <Mic size={12} /> spoken{answer.transcript_edited ? " · transcript corrected" : ""}
+        </span>
+      )}{" "}
+      {answer.answer_text}
+    </blockquote>
+    {answer.communication && <CommunicationPanel metrics={answer.communication} />}
+  </>
+);
 
 const TURN_KIND_LABEL: Record<string, string> = {
   follow_up: "Follow-up",
@@ -191,6 +213,10 @@ export const InterviewRunner: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pendingKey = useRef<{ turnId: string; text: string; key: string } | null>(null);
+  const [answerMode, setAnswerMode] = useState<"text" | "voice">("text");
+  const [readAloud, setReadAloud] = useState<boolean>(() => loadReadAloudPreference());
+  const tts = useRef(getTtsProvider());
+  const spokenRef = useRef<string>("");
   const [jobContexts, setJobContexts] = useState<JobContext[]>([]);
   const [resumes, setResumes] = useState<ResumeSummary[]>([]);
   const [jobContextId, setJobContextId] = useState("");
@@ -280,6 +306,55 @@ export const InterviewRunner: React.FC = () => {
 
   const current = interview?.current_turn ?? null;
 
+  // Interviewer speech: read each new question (and clarification answers) aloud when enabled.
+  const speakable =
+    current && current.status === "asked" && interview?.status === "active"
+      ? [current.question_text, ...(current.clarifications ?? []).map((c) => c.response_text)]
+      : [];
+  const speakKey = current ? `${current.turn_id}:${speakable.length}` : "";
+  useEffect(() => {
+    if (!readAloud || !speakKey || speakKey === spokenRef.current || speakable.length === 0) return;
+    spokenRef.current = speakKey;
+    void tts.current.speak(speakable[speakable.length - 1]);
+  }, [readAloud, speakKey]);
+  useEffect(() => () => tts.current.cancel(), []);
+
+  const toggleReadAloud = () => {
+    const next = !readAloud;
+    setReadAloud(next);
+    saveReadAloudPreference(next);
+    if (!next) {
+      tts.current.cancel();
+    } else {
+      spokenRef.current = "";
+    }
+  };
+
+  const handleSubmitVoice = (text: string, voiceSessionId: string) => {
+    if (!interview || !current) return;
+    const marker = `${voiceSessionId}:${text}`;
+    if (
+      !pendingKey.current ||
+      pendingKey.current.turnId !== current.turn_id ||
+      pendingKey.current.text !== marker
+    ) {
+      pendingKey.current = { turnId: current.turn_id, text: marker, key: newIdempotencyKey(current.turn_id) };
+    }
+    const key = pendingKey.current.key;
+    void run(async () => {
+      await api.submitInterviewAnswer(
+        interview.interview_id,
+        current.turn_id,
+        text,
+        key,
+        interview.version,
+        voiceSessionId
+      );
+      pendingKey.current = null;
+      return api.getInterview(interview.interview_id);
+    });
+  };
+
   const handleSubmitAnswer = () => {
     if (!interview || !current) return;
     const text = answerText.trim();
@@ -325,6 +400,8 @@ export const InterviewRunner: React.FC = () => {
   };
 
   const resetToSetup = () => {
+    tts.current.cancel();
+    spokenRef.current = "";
     setInterview(null);
     setAnswerText("");
     setClarifyText("");
@@ -553,7 +630,20 @@ export const InterviewRunner: React.FC = () => {
             {currentKind !== "question" && (
               <span className="badge-subtle interview-kind">{TURN_KIND_LABEL[currentKind] ?? currentKind}</span>
             )}
-            <p className="interview-question-text">{current.question_text}</p>
+            <div className="interview-question-row">
+              <p className="interview-question-text">{current.question_text}</p>
+              {tts.current.isSupported() && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={toggleReadAloud}
+                  aria-pressed={readAloud}
+                  title="The interviewer reads each question aloud using your browser's voice"
+                >
+                  {readAloud ? <Volume2 size={14} /> : <VolumeX size={14} />} Read aloud
+                </button>
+              )}
+            </div>
             <p className="text-muted interview-provenance">
               {current.question_category} · {current.difficulty} · source: {current.provenance}
             </p>
@@ -569,15 +659,46 @@ export const InterviewRunner: React.FC = () => {
 
             {current.status === "asked" ? (
               <>
-                <textarea
-                  className="form-textarea interview-answer"
-                  rows={8}
-                  maxLength={MAX_ANSWER_CHARS}
-                  value={answerText}
-                  onChange={(e) => setAnswerText(e.target.value)}
-                  placeholder="Type your answer…"
-                  aria-label="Your answer"
-                />
+                <div className="answer-mode" role="tablist" aria-label="Answer mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={answerMode === "text"}
+                    className={answerMode === "text" ? "answer-mode-tab active" : "answer-mode-tab"}
+                    onClick={() => setAnswerMode("text")}
+                  >
+                    <Keyboard size={14} /> Type
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={answerMode === "voice"}
+                    className={answerMode === "voice" ? "answer-mode-tab active" : "answer-mode-tab"}
+                    onClick={() => setAnswerMode("voice")}
+                  >
+                    <Mic size={14} /> Speak
+                  </button>
+                </div>
+                {answerMode === "voice" ? (
+                  <VoiceAnswer
+                    interviewId={interview.interview_id}
+                    turnId={current.turn_id}
+                    busy={busy}
+                    onRecordingStart={() => tts.current.cancel()}
+                    onSubmit={handleSubmitVoice}
+                    onSwitchToText={() => setAnswerMode("text")}
+                  />
+                ) : (
+                  <textarea
+                    className="form-textarea interview-answer"
+                    rows={8}
+                    maxLength={MAX_ANSWER_CHARS}
+                    value={answerText}
+                    onChange={(e) => setAnswerText(e.target.value)}
+                    placeholder="Type your answer…"
+                    aria-label="Your answer"
+                  />
+                )}
                 {clarifyOpen && (
                   <div className="interview-clarify-form">
                     <input
@@ -594,7 +715,9 @@ export const InterviewRunner: React.FC = () => {
                   </div>
                 )}
                 <div className="interview-actions">
-                  <span className="text-muted">{answerText.length}/{MAX_ANSWER_CHARS}</span>
+                  {answerMode === "text" && (
+                    <span className="text-muted">{answerText.length}/{MAX_ANSWER_CHARS}</span>
+                  )}
                   {clarifications.length < 2 && (
                     <button
                       type="button"
@@ -613,19 +736,21 @@ export const InterviewRunner: React.FC = () => {
                   >
                     <SkipForward size={16} /> Skip
                   </button>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={busy || !answerText.trim()}
-                    onClick={handleSubmitAnswer}
-                  >
-                    {busy ? <Loader2 size={16} className="spinner" /> : <ArrowRight size={16} />} Submit answer
-                  </button>
+                  {answerMode === "text" && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={busy || !answerText.trim()}
+                      onClick={handleSubmitAnswer}
+                    >
+                      {busy ? <Loader2 size={16} className="spinner" /> : <ArrowRight size={16} />} Submit answer
+                    </button>
+                  )}
                 </div>
               </>
             ) : (
               <>
-                {current.answer && <blockquote className="interview-answer-echo">{current.answer.answer_text}</blockquote>}
+                {current.answer && <AnswerEcho answer={current.answer} />}
                 <EvaluationPanel turn={current} onRetry={handleRetry} busy={busy} />
                 <div className="interview-actions">
                   <button
@@ -675,7 +800,7 @@ export const InterviewRunner: React.FC = () => {
                 )}{" "}
                 <span className="badge-subtle">{t.status}</span>
               </p>
-              {t.answer && <blockquote className="interview-answer-echo">{t.answer.answer_text}</blockquote>}
+              {t.answer && <AnswerEcho answer={t.answer} />}
               <EvaluationPanel turn={t} onRetry={handleRetry} busy={busy} />
             </div>
           ))}

@@ -8,12 +8,10 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import load_settings
 from app.models.audio import AudioAnalysisResponse
-from app.pipeline.audio_features import (
-    DEFAULT_PAUSE_THRESHOLD_SECONDS,
-    compute_audio_metrics,
-)
+from app.pipeline.audio_features import DEFAULT_PAUSE_THRESHOLD_SECONDS
 from app.pipeline.audio_transcriber import AudioTranscriber
 from app.pipeline.audio_validator import save_and_validate_upload
+from app.pipeline.communication import measure_recording
 from app.pipeline.transcription_provider import (
     TranscriptionProvider,
     TranscriptionUnavailableError,
@@ -117,9 +115,11 @@ async def analyze_audio(
         total_duration = max(speech_end, container_duration)
 
         # 4. Compute deterministic delivery metrics
-        metrics = compute_audio_metrics(
+        metrics = await run_in_threadpool(
+            measure_recording,
             words=words,
-            total_audio_duration=total_duration,
+            total_duration=total_duration,
+            audio_path=temp_file_path,
             pause_threshold_seconds=pause_threshold,
         )
 

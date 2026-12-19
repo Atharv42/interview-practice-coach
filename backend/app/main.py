@@ -166,6 +166,11 @@ async def lifespan(fastapi_app: FastAPI):
 
     yield
 
+    # Finalise live-practice streams parked for reconnection (WebSocket v2).
+    from app.api.ws_v2 import registry as ws_v2_registry
+
+    await ws_v2_registry.finalize_all()
+
     if worker_task is not None:
         worker_stop.set()
         try:

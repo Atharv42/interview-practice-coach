@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.audio import AudioMetrics
+
 InterviewStatus = Literal["draft", "active", "completed", "abandoned"]
 TurnStatus = Literal["asked", "answered", "skipped"]
 TurnKind = Literal["question", "follow_up", "clarification"]
@@ -55,6 +57,12 @@ class TransitionRequest(BaseModel):
 class SubmitAnswerRequest(BaseModel):
     answer_text: str = Field(..., min_length=1, max_length=8000)
     expected_version: int | None = Field(default=None, ge=0)
+    voice_session_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Recording returned by POST .../voice; answer_text is its (corrected) "
+        "transcript",
+    )
 
 
 class AnswerView(BaseModel):
@@ -63,6 +71,23 @@ class AnswerView(BaseModel):
     answer_text: str
     word_count: int
     created_at: str
+    voice_session_id: str | None = None
+    transcript_edited: bool = False
+    communication: AudioMetrics | None = Field(
+        default=None,
+        description="Delivery observations for voice answers; never part of semantic scores",
+    )
+
+
+class VoiceTranscriptionView(BaseModel):
+    """A transcribed voice answer awaiting the candidate's confirmation."""
+
+    voice_session_id: str
+    transcript: str
+    language: str
+    duration_seconds: float
+    word_count: int
+    communication: AudioMetrics
 
 
 class EvaluationView(BaseModel):

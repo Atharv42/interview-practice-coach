@@ -14,7 +14,14 @@ from __future__ import annotations
 import re
 import string
 
-from app.models.audio import AudioMetrics, PauseDetail, WordTimestamp
+from app.models.audio import (
+    AudioMetrics,
+    AudioQuality,
+    MetricState,
+    PauseDetail,
+    TranscriptConfidence,
+    WordTimestamp,
+)
 
 DEFAULT_FILLER_LEXICON: set[str] = {
     "um",
@@ -35,6 +42,11 @@ DEFAULT_FILLER_LEXICON: set[str] = {
 }
 
 DEFAULT_PAUSE_THRESHOLD_SECONDS = 0.5
+# Rates (WPM, filler ratio) from a few seconds of speech are noise: below these the metric is
+# reported as not_assessed instead of a misleading number. Overridable via settings.
+DEFAULT_MIN_ASSESS_WORDS = 20
+DEFAULT_MIN_ASSESS_SECONDS = 10.0
+LOW_CONFIDENCE_WORD_PROBABILITY = 0.5
 
 
 def clean_token(token: str) -> str:
@@ -46,15 +58,159 @@ def clean_token(token: str) -> str:
     return cleaned
 
 
+# Words that are fillers only in some positions ("a tool like Kafka", "so that", "the right
+# index" are content). contextual_v1 counts them only where they work as discourse fillers.
+CONTEXTUAL_FILLERS: frozenset[str] = frozenset({"like", "so", "right"})
+
+_BOUNDARY_PUNCT = ".,!?;:…"
+_HESITATIONS = frozenset({"um", "uh", "er", "ah", "erm", "hmm", "yeah", "basically", "like"})
+# "I like", "would like", "looks like", "something like 5": verb or comparison, not filler.
+_LIKE_CONTENT_PREV = frozenset(
+    {
+        "i",
+        "you",
+        "we",
+        "they",
+        "he",
+        "she",
+        "would",
+        "i'd",
+        "you'd",
+        "we'd",
+        "they'd",
+        "to",
+        "don't",
+        "didn't",
+        "do",
+        "does",
+        "did",
+        "really",
+        "also",
+        "look",
+        "looks",
+        "looked",
+        "looking",
+        "seem",
+        "seems",
+        "seemed",
+        "feel",
+        "feels",
+        "felt",
+        "sound",
+        "sounds",
+        "sounded",
+        "something",
+        "anything",
+        "nothing",
+        "things",
+        "more",
+        "much",
+        "exactly",
+        "just",
+        "very",
+        "most",
+        "least",
+    }
+)
+_LIKE_CONTENT_NEXT_PHRASES = (("i", "said"), ("i", "mentioned"), ("we", "discussed"))
+# "so that", "so far", "so much", "and so on": content uses of "so".
+_SO_CONTENT_NEXT = frozenset(
+    {"that", "far", "much", "many", "long", "on", "to", "as", "forth", "called", "few", "little"}
+)
+# "that's right", "the right one", "all right": agreement or adjective, not a tag question.
+_RIGHT_CONTENT_PREV = frozenset(
+    {
+        "the",
+        "a",
+        "that's",
+        "thats",
+        "that",
+        "is",
+        "was",
+        "are",
+        "were",
+        "be",
+        "been",
+        "exactly",
+        "all",
+        "it's",
+        "its",
+        "you're",
+        "youre",
+        "not",
+        "quite",
+        "turn",
+        "turned",
+        "left",
+        "on",
+        "to",
+        "far",
+        "just",
+        "absolutely",
+        "so",
+    }
+)
+
+
+def _trailing_punct(raw: str) -> str:
+    stripped = raw.strip().rstrip("\"'”’)")
+    return stripped[-1:] if stripped and stripped[-1] in _BOUNDARY_PUNCT else ""
+
+
+def _is_contextual_filler(
+    i: int,
+    tokens: list[str],
+    raw: list[str],
+    words: list[WordTimestamp],
+    pause_threshold: float,
+) -> bool:
+    """Decide whether like/so/right at position ``i`` is used as a filler."""
+    token = tokens[i]
+    last = len(tokens) - 1
+    prev = tokens[i - 1] if i > 0 else ""
+    nxt = tokens[i + 1] if i < last else ""
+    gap_before = words[i].start - words[i - 1].end if i > 0 else 0.0
+    gap_after = words[i + 1].start - words[i].end if i < last else 0.0
+    boundary_before = i == 0 or bool(_trailing_punct(raw[i - 1])) or gap_before >= pause_threshold
+    punct_after = _trailing_punct(raw[i])
+    boundary_after = i == last or bool(punct_after) or gap_after >= pause_threshold
+
+    if token == "like":
+        if prev in _LIKE_CONTENT_PREV:
+            return False
+        if any(tuple(tokens[i + 1 : i + 1 + len(p)]) == p for p in _LIKE_CONTENT_NEXT_PHRASES):
+            return False
+        # Set off by a comma or pause ("it was, like, slow") or next to a hesitation.
+        return boundary_after or (boundary_before and i > 0) or nxt in _HESITATIONS
+    if token == "so":
+        if nxt in _SO_CONTENT_NEXT or not boundary_before:
+            return False
+        # Answer-opening "So, ..." / "So I think ..." or a clause start followed by a hesitation.
+        return i == 0 or boundary_after or nxt in _HESITATIONS
+    if token == "right":
+        if prev in _RIGHT_CONTENT_PREV:
+            return False
+        # Tag question ("..., right?") or a stand-alone "Right, so ...".
+        return punct_after == "?" or (boundary_before and boundary_after)
+    return True
+
+
 def detect_filler_words(
     words: list[WordTimestamp],
     lexicon: set[str] | None = None,
+    pause_threshold_seconds: float = DEFAULT_PAUSE_THRESHOLD_SECONDS,
 ) -> tuple[int, dict[str, int], float]:
     """Detect filler words and multi-word phrases from tokenized timestamps.
+
+    Unambiguous fillers ("um", "uh", "you know") always count. ``like``, ``so`` and ``right``
+    count only in filler positions (contextual_v1): set off by punctuation or a pause, as a
+    tag question, or opening the answer. Content uses ("a tool like Kafka", "so that",
+    "the right index") are not counted.
 
     Args:
         words: List of WordTimestamp objects.
         lexicon: Set of lowercase filler tokens and multi-word phrases.
+        pause_threshold_seconds: Gap that counts as a boundary between words.
 
     Returns:
         Tuple of (total_filler_count, filler_breakdown_dict, filler_ratio).
@@ -66,7 +222,8 @@ def detect_filler_words(
     single_word_fillers = {item for item in active_lexicon if " " not in item}
     multi_word_fillers = {item for item in active_lexicon if " " in item}
 
-    tokens = [clean_token(w.word) for w in words]
+    raw = [w.word for w in words]
+    tokens = [clean_token(w) for w in raw]
     total_words = len([t for t in tokens if t])
     if total_words == 0:
         return 0, {}, 0.0
@@ -87,13 +244,19 @@ def detect_filler_words(
                 for idx in range(i, i + phrase_len):
                     matched_indices.add(idx)
 
-    # 2. Match single-word fillers
+    # 2. Match single-word fillers (contextual ones only in filler positions)
+    threshold = max(0.1, pause_threshold_seconds)
     for i, token in enumerate(tokens):
         if i in matched_indices or not token:
             continue
-        if token in single_word_fillers:
-            counts[token] = counts.get(token, 0) + 1
-            matched_indices.add(i)
+        if token not in single_word_fillers:
+            continue
+        if token in CONTEXTUAL_FILLERS and not _is_contextual_filler(
+            i, tokens, raw, words, threshold
+        ):
+            continue
+        counts[token] = counts.get(token, 0) + 1
+        matched_indices.add(i)
 
     total_fillers = sum(counts.values())
     ratio = round(min(1.0, total_fillers / total_words), 4)
@@ -186,6 +349,9 @@ def compute_audio_metrics(
     total_audio_duration: float | None = None,
     pause_threshold_seconds: float = DEFAULT_PAUSE_THRESHOLD_SECONDS,
     lexicon: set[str] | None = None,
+    audio_quality: AudioQuality | None = None,
+    min_assess_words: int = DEFAULT_MIN_ASSESS_WORDS,
+    min_assess_seconds: float = DEFAULT_MIN_ASSESS_SECONDS,
 ) -> AudioMetrics:
     """Compute consolidated acoustic and lexical delivery metrics.
 
@@ -202,6 +368,9 @@ def compute_audio_metrics(
         total_audio_duration: Total audio duration in seconds.
         pause_threshold_seconds: Threshold for pause detection (seconds).
         lexicon: Optional custom set of filler words.
+        audio_quality: Signal-level observations from ``analyze_audio_quality``, if decoded.
+        min_assess_words: Fewer words than this leaves pace and fillers not_assessed.
+        min_assess_seconds: Shorter recordings leave pace and fillers not_assessed.
 
     Returns:
         Populated AudioMetrics object.
@@ -245,7 +414,20 @@ def compute_audio_metrics(
         articulation_wpm = 0.0
 
     # Filler words
-    filler_count, filler_breakdown, filler_ratio = detect_filler_words(valid_words, lexicon=lexicon)
+    filler_count, filler_breakdown, filler_ratio = detect_filler_words(
+        valid_words, lexicon=lexicon, pause_threshold_seconds=pause_threshold_seconds
+    )
+
+    silence_ratio = round(min(1.0, total_pause_duration / duration), 4) if duration > 0 else None
+    confidence = transcript_confidence(valid_words)
+    states = metric_states(
+        total_words=total_words,
+        duration=duration,
+        confidence=confidence,
+        audio_quality=audio_quality,
+        min_assess_words=min_assess_words,
+        min_assess_seconds=min_assess_seconds,
+    )
 
     return AudioMetrics(
         total_duration_seconds=duration,
@@ -262,4 +444,62 @@ def compute_audio_metrics(
         longest_pause_duration_seconds=longest_pause,
         pause_threshold_seconds=pause_threshold_seconds,
         pauses=pauses,
+        silence_ratio=silence_ratio,
+        transcript_confidence=confidence,
+        audio_quality=audio_quality,
+        metric_states=states,
     )
+
+
+def transcript_confidence(words: list[WordTimestamp]) -> TranscriptConfidence | None:
+    """Summarise word probabilities; None when the provider reported none (all exactly 1.0)."""
+    if not words or all(w.probability >= 1.0 for w in words):
+        return None
+    probs = [w.probability for w in words]
+    low = sum(1 for p in probs if p < LOW_CONFIDENCE_WORD_PROBABILITY)
+    return TranscriptConfidence(
+        mean_word_probability=round(sum(probs) / len(probs), 4),
+        low_confidence_word_ratio=round(low / len(probs), 4),
+        low_confidence_threshold=LOW_CONFIDENCE_WORD_PROBABILITY,
+    )
+
+
+def metric_states(
+    *,
+    total_words: int,
+    duration: float,
+    confidence: TranscriptConfidence | None,
+    audio_quality: AudioQuality | None,
+    min_assess_words: int = DEFAULT_MIN_ASSESS_WORDS,
+    min_assess_seconds: float = DEFAULT_MIN_ASSESS_SECONDS,
+) -> dict[str, MetricState]:
+    """Mark each delivery metric assessed or not_assessed, with the reason."""
+    assessed = MetricState(state="assessed")
+
+    def missing(reason: str) -> MetricState:
+        return MetricState(state="not_assessed", reason=reason)
+
+    if total_words == 0:
+        speech = missing("no_speech")
+        rates = speech
+        pauses = speech
+    else:
+        speech = assessed
+        short = total_words < min_assess_words or duration < min_assess_seconds
+        rates = missing("insufficient_sample") if short else assessed
+        pauses = assessed if duration > 0 else missing("insufficient_sample")
+    return {
+        "pace": rates,
+        "fillers": rates,
+        "pauses": pauses,
+        "transcript_confidence": (
+            assessed
+            if confidence is not None
+            else (
+                speech
+                if speech.state == "not_assessed"
+                else missing("provider_did_not_report_confidence")
+            )
+        ),
+        "audio_quality": assessed if audio_quality is not None else missing("audio_not_decodable"),
+    }

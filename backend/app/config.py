@@ -134,6 +134,18 @@ class Settings:
     jd_max_chars: int
     question_generations_per_hour: int
 
+    # Voice answers & communication metrics (WP8)
+    voice_max_answer_seconds: int = 300
+    voice_min_assess_words: int = 20
+    voice_min_assess_seconds: float = 10.0
+
+    # WebSocket protocol v2 (WP8): heartbeat, idle timeout, resume, backpressure
+    ws_heartbeat_seconds: float = 15.0
+    ws_idle_timeout_seconds: float = 90.0
+    ws_resume_grace_seconds: float = 60.0
+    ws_queue_size: int = 64
+    ws_replay_buffer: int = 200
+
     @property
     def is_production_like(self) -> bool:
         """Return True when running in staging or production environments."""
@@ -373,4 +385,24 @@ def load_settings() -> Settings:
         question_generations_per_hour=_parse_int(
             os.getenv("QUESTION_GENERATIONS_PER_HOUR"), default=30, minimum=1
         ),
+        voice_max_answer_seconds=_parse_int(
+            os.getenv("VOICE_MAX_ANSWER_SECONDS"), default=300, minimum=10
+        ),
+        voice_min_assess_words=_parse_int(
+            os.getenv("VOICE_MIN_ASSESS_WORDS"), default=20, minimum=1
+        ),
+        voice_min_assess_seconds=_parse_float(
+            os.getenv("VOICE_MIN_ASSESS_SECONDS"), default=10.0, minimum=1.0
+        ),
+        ws_heartbeat_seconds=_parse_float(
+            os.getenv("WS_HEARTBEAT_SECONDS"), default=15.0, minimum=0.05
+        ),
+        ws_idle_timeout_seconds=_parse_float(
+            os.getenv("WS_IDLE_TIMEOUT_SECONDS"), default=90.0, minimum=0.2
+        ),
+        ws_resume_grace_seconds=_parse_float(
+            os.getenv("WS_RESUME_GRACE_SECONDS"), default=60.0, minimum=0.0
+        ),
+        ws_queue_size=_parse_int(os.getenv("WS_QUEUE_SIZE"), default=64, minimum=4),
+        ws_replay_buffer=_parse_int(os.getenv("WS_REPLAY_BUFFER"), default=200, minimum=10),
     )
