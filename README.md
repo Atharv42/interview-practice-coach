@@ -44,6 +44,7 @@ An objective, privacy-preserving feedback platform for behavioral and technical 
   - Multi-stage `frontend/Dockerfile` pairing Vite production compilation with Nginx static serving, reverse proxying, and WebSocket proxying.
   - Multi-service `docker-compose.yml` coordinating backend and frontend with persistent volumes for SQLite and model weights.
   - Environment variable templates (`.env.example`) and full deployment reference in [docs/deployment.md](docs/deployment.md).
+  - Optional, consent-based presentation feedback (no eye-contact scoring): [docs/presentation.md](docs/presentation.md).
 
 ---
 

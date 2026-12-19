@@ -4,7 +4,6 @@ import {
   Clock,
   Gauge,
   MessageSquare,
-  Eye,
   Trash2,
   ExternalLink,
   Search,
@@ -221,12 +220,6 @@ export const SessionHistory: React.FC<SessionHistoryProps> = ({
                   </span>
                 )}
 
-                {session.centered_gaze_ratio !== null && session.centered_gaze_ratio !== undefined && (
-                  <span className="metric-pill">
-                    <Eye size={14} className="icon-primary" />
-                    <span><strong>{Math.round(session.centered_gaze_ratio * 100)}%</strong> gaze</span>
-                  </span>
-                )}
               </div>
 
               {/* Transcript Snippet */}

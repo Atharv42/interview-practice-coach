@@ -37,6 +37,8 @@ from app.pipeline.transcription_provider import (
     TranscriptionUnavailableError,
     resolve_transcription_service,
 )
+from app.presentation.consent import resolve_presentation, stored_assessment
+from app.presentation.models import PresentationSubmission
 from app.storage.session_repository import SessionRepository
 
 logger = logging.getLogger(__name__)
@@ -74,6 +76,7 @@ def transcribe_voice_answer(
     audio_path: str,
     language: str | None = "en",
     transcriber: TranscriptionProvider | None = None,
+    presentation: PresentationSubmission | None = None,
 ) -> VoiceTranscriptionView:
     """Transcribe one recorded answer for an open question and keep it as a pending take."""
     settings = load_settings()
@@ -120,6 +123,11 @@ def transcribe_voice_answer(
     total = max(speech_end, container_seconds)
     metrics = measure_recording(words=spoken, total_duration=total, audio_path=audio_path)
 
+    # Camera observations are kept only under an active consent for this interview.
+    assessment = resolve_presentation(
+        repo.db, owner_id, presentation, "interview", interview_id=interview_id
+    )
+
     # A new take replaces earlier unused takes of the same question.
     repo.delete_unused_voice_takes(owner_id, interview_id, turn_id)
     session_id = f"voice_{uuid.uuid4().hex[:16]}"
@@ -137,6 +145,7 @@ def transcribe_voice_answer(
             audio_words=words,
         ),
         owner_id=owner_id,
+        presentation=assessment,
     )
     return VoiceTranscriptionView(
         voice_session_id=session_id,
@@ -145,4 +154,5 @@ def transcribe_voice_answer(
         duration_seconds=round(total, 2),
         word_count=len(transcript.split()),
         communication=metrics.model_copy(update={"pauses": []}),
+        presentation=assessment or stored_assessment(None),
     )

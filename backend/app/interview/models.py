@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.models.audio import AudioMetrics
+from app.presentation.models import PresentationAssessment
 
 InterviewStatus = Literal["draft", "active", "completed", "abandoned"]
 TurnStatus = Literal["asked", "answered", "skipped"]
@@ -77,6 +78,13 @@ class AnswerView(BaseModel):
         default=None,
         description="Delivery observations for voice answers; never part of semantic scores",
     )
+    presentation: PresentationAssessment | None = Field(
+        default=None,
+        description=(
+            "Professional Presentation & Non-verbal Communication observations for a voice "
+            "answer (or not_assessed with a reason); never part of semantic scores"
+        ),
+    )
 
 
 class VoiceTranscriptionView(BaseModel):
@@ -88,6 +96,7 @@ class VoiceTranscriptionView(BaseModel):
     duration_seconds: float
     word_count: int
     communication: AudioMetrics
+    presentation: PresentationAssessment | None = None
 
 
 class EvaluationView(BaseModel):

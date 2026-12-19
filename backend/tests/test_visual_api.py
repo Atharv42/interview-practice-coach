@@ -13,9 +13,14 @@ def test_visual_capabilities_endpoint():
     data = response.json()
     assert data["privacy_model"] == "client_side_processing"
     assert data["raw_video_retention"] == "none"
-    assert "approximate_gaze_direction" in data["supported_features"]
-    assert "head_centroid_stability" in data["supported_features"]
-    assert "hand_gesture_frequency" in data["supported_features"]
+    # WP9: eye gaze is deprecated; head orientation and framing replace it.
+    assert "approximate_gaze_direction" not in data["supported_features"]
+    assert "approximate_gaze_direction" in data["deprecated_features"]
+    assert "head_orientation" in data["supported_features"]
+    assert "head_stability" in data["supported_features"]
+    assert "hand_visibility_and_movement" in data["supported_features"]
+    assert data["consent_required"] is True
+    assert "eye_gaze_scoring" in data["ethical_design"]["prohibited_features"]
     assert "emotion_recognition" in data["ethical_design"]["prohibited_features"]
 
 

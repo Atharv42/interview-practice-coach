@@ -13,6 +13,7 @@ from app.models.visual import (
     VisualAnalysisResponse,
     VisualMetrics,
 )
+from app.presentation.models import PresentationAssessment, PresentationSubmission
 
 
 class SessionCreateRequest(BaseModel):
@@ -81,6 +82,15 @@ class SessionCreateRequest(BaseModel):
         description="Optional complete visual analysis response to unpack",
     )
 
+    # Presentation analysis (WP9): consent-gated browser observations, aggregated server-side
+    presentation: PresentationSubmission | None = Field(
+        None,
+        description=(
+            "Windowed camera observations made in the browser, with the consent_id that "
+            "covers them. Omit when presentation analysis was off."
+        ),
+    )
+
 
 class SessionSummary(BaseModel):
     """Compact summary of a practice session for list views."""
@@ -139,6 +149,13 @@ class SessionDetailResponse(BaseModel):
 
     # Visual details
     visual_metrics: VisualMetrics | None = Field(None, description="Full visual delivery metrics")
+    presentation: PresentationAssessment | None = Field(
+        None,
+        description=(
+            "Professional Presentation & Non-verbal Communication observations, or "
+            "not_assessed with a reason. Never part of semantic scores."
+        ),
+    )
 
     # Feature vector representation
     feature_vector: SessionFeatureVector | None = Field(

@@ -192,6 +192,10 @@ class InterviewRepository:
                 (owner_id, interview_id, self.voice_marker(interview_id, "%")),
             )
             conn.execute("DELETE FROM answers WHERE interview_id = ?", (interview_id,))
+            conn.execute(
+                "DELETE FROM presentation_consents WHERE owner_id = ? AND interview_id = ?",
+                (owner_id, interview_id),
+            )
             conn.execute("DELETE FROM interview_turns WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM interviews WHERE interview_id = ?", (interview_id,))
         return True
@@ -380,18 +384,24 @@ class InterviewRepository:
             ).fetchone()
         return row is not None
 
-    def voice_communication(self, owner_id: str, session_ids: list[str]) -> dict[str, Any]:
-        """Communication metrics (AudioMetrics) of voice answers, keyed by session_id."""
+    def voice_details(self, owner_id: str, session_ids: list[str]) -> dict[str, tuple[Any, Any]]:
+        """(communication AudioMetrics, presentation assessment) of voice answers by session_id."""
         if not session_ids:
             return {}
         from app.storage.session_repository import SessionRepository
 
         sessions = SessionRepository(db=self.db)
-        out: dict[str, Any] = {}
+        out: dict[str, tuple[Any, Any]] = {}
         for sid in session_ids:
             detail = sessions.get_session(sid, owner_id=owner_id)
-            if detail is not None and detail.audio_metrics is not None:
-                out[sid] = detail.audio_metrics.model_copy(update={"pauses": []})
+            if detail is None:
+                continue
+            communication = (
+                detail.audio_metrics.model_copy(update={"pauses": []})
+                if detail.audio_metrics is not None
+                else None
+            )
+            out[sid] = (communication, detail.presentation)
         return out
 
     # ------------------------------------------------------------------ answers

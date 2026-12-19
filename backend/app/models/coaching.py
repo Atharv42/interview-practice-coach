@@ -46,7 +46,11 @@ class DeliveryCoachingAdvice(BaseModel):
     pause_feedback: str = Field(..., description="Pause duration and placement advice")
     filler_feedback: str = Field(..., description="Filler word reduction guidance")
     visual_feedback: str = Field(
-        ..., description="Camera eye contact and posture steadiness advice"
+        ...,
+        description=(
+            "Professional presentation advice (framing, head orientation, steadiness, hands); "
+            "never based on eye gaze"
+        ),
     )
     overall_delivery_summary: str = Field(
         ..., description="Executive summary of delivery performance"

@@ -13,6 +13,8 @@ from app.pipeline.visual_features import (
     ETHICAL_DISCLAIMER_TEXT,
     compute_visual_metrics,
 )
+from app.presentation.consent import POLICY_VERSION
+from app.presentation.models import CATEGORY_LABEL
 
 router = APIRouter(prefix="/visual", tags=["Visual Pipeline"])
 
@@ -21,13 +23,9 @@ def generate_objective_observations(metrics: VisualMetrics) -> list[str]:
     """Generate objective, non-judgmental observations based on geometric measurements."""
     observations: list[str] = []
 
-    # Gaze observation
-    if metrics.face_detected_ratio > 0.5:
-        pct_center = int(metrics.centered_gaze_ratio * 100)
-        observations.append(
-            f"Estimated gaze: directed toward camera center in ~{pct_center}% of frames."
-        )
-    else:
+    # Eye gaze is not reported (WP9): it is unreliable on webcams and penalises people who
+    # look at notes or away while thinking. Head orientation lives in /api/v2 presentation.
+    if metrics.face_detected_ratio <= 0.5:
         observations.append("Face visibility was limited during this session.")
 
     # Head stability observation
@@ -61,7 +59,8 @@ def generate_objective_observations(metrics: VisualMetrics) -> list[str]:
     summary="Compute objective visual delivery metrics from landmark timeseries",
     description=(
         "Analyzes client-side extracted facial and pose landmark coordinates. "
-        "Calculates approximate gaze orientation, head stability, and hand gesture frequency. "
+        "Calculates head stability and hand gesture frequency (legacy v1; the gaze field is "
+        "deprecated and not used for feedback). "
         "Strictly privacy-preserving: raw video is never sent or stored."
     ),
 )
@@ -90,16 +89,22 @@ def get_visual_capabilities() -> dict[str, Any]:
         "privacy_model": "client_side_processing",
         "raw_video_retention": "none",
         "beta_status": "experimental_geometric_proxies",
-        "client_landmark_extraction_bundled": False,
+        "client_landmark_extraction_bundled": True,
+        "consent_required": True,
+        "category": CATEGORY_LABEL,
         "supported_features": [
-            "approximate_gaze_direction",
-            "head_centroid_stability",
-            "hand_gesture_frequency",
+            "head_orientation",
+            "framing",
+            "head_stability",
+            "hand_visibility_and_movement",
         ],
-        "mediapipe_version": "1.1.0",
+        "deprecated_features": ["approximate_gaze_direction"],
+        "analyzer": "@mediapipe/tasks-vision (face landmarker + pose landmarker lite), in-browser",
+        "consent_policy_version": POLICY_VERSION,
         "ethical_design": {
             "disclaimer": ETHICAL_DISCLAIMER_TEXT,
             "prohibited_features": [
+                "eye_gaze_scoring",
                 "emotion_recognition",
                 "confidence_scoring",
                 "honesty_detection",

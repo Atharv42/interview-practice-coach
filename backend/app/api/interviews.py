@@ -17,6 +17,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.config import load_settings
@@ -38,6 +39,7 @@ from app.interview.service import InterviewError, InterviewService, summary
 from app.interview.voice import transcribe_voice_answer
 from app.pipeline.audio_validator import save_and_validate_upload
 from app.pipeline.transcription_provider import TranscriptionProvider
+from app.presentation.consent import parse_submission
 from app.security import get_current_owner
 
 router = APIRouter(prefix="/interviews", tags=["Interviews (v2)"])
@@ -184,11 +186,26 @@ async def transcribe_voice(
     turn_id: str,
     file: UploadFile = File(..., description="Recorded answer"),
     language: str | None = Form(default="en", max_length=8),
+    presentation: str | None = Form(
+        default=None,
+        max_length=400_000,
+        description="Optional JSON PresentationSubmission (consent_id + windows)",
+    ),
     owner_id: str = Depends(get_current_owner),
     repo: InterviewRepository = Depends(get_interview_repo),
     transcriber: TranscriptionProvider | None = Depends(get_voice_transcriber),
 ) -> VoiceTranscriptionView:
     settings = load_settings()
+    try:
+        submission = parse_submission(presentation)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_presentation",
+                "message": "Presentation observations were malformed.",
+            },
+        ) from exc
     temp_path: str | None = None
     try:
         temp_path, _ = await save_and_validate_upload(
@@ -203,6 +220,7 @@ async def transcribe_voice(
             temp_path,
             language or None,
             transcriber,
+            submission,
         )
     except InterviewError as exc:
         raise _http(exc) from exc

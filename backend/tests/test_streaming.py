@@ -87,43 +87,37 @@ def test_websocket_visual_frame_metrics_update(client):
         update_msg = ws.receive_json()
         assert update_msg["type"] == ServerMessageType.METRICS_UPDATE
         assert update_msg["update"]["face_detected"] is True
-        assert update_msg["update"]["centered_gaze_ratio"] == 1.0
+        # WP9: eye gaze is no longer estimated; the field stays for compatibility as null.
+        assert update_msg["update"]["centered_gaze_ratio"] is None
 
 
-def test_websocket_off_center_gaze_alert(client):
-    """Verify gaze shifting away for extended duration triggers caution alert."""
+def test_websocket_no_gaze_alert_when_looking_away(client):
+    """WP9: looking away (head turned) never raises a gaze alert or penalty."""
     with client.websocket_connect("/api/v1/ws/practice") as ws:
         ws.receive_json()  # ready
 
-        # Initial frame at t=0
         ws.send_json(
             {
                 "type": ClientMessageType.VISUAL_FRAME,
-                "frame": {
-                    "timestamp": 0.0,
-                    "nose_tip": {"x": 0.50, "y": 0.45},
-                },
+                "frame": {"timestamp": 0.0, "nose_tip": {"x": 0.50, "y": 0.45}},
             }
         )
         ws.receive_json()  # metrics_update
 
-        # Frame with shifted nose position at t=4.5s
         ws.send_json(
             {
                 "type": ClientMessageType.VISUAL_FRAME,
-                "frame": {
-                    "timestamp": 4.5,
-                    "nose_tip": {"x": 0.85, "y": 0.45},
-                },
+                "frame": {"timestamp": 4.5, "nose_tip": {"x": 0.85, "y": 0.45}},
             }
         )
         update_msg = ws.receive_json()
         assert update_msg["type"] == ServerMessageType.METRICS_UPDATE
+        assert update_msg["update"]["centered_gaze_ratio"] is None
 
-        alert_msg = ws.receive_json()
-        assert alert_msg["type"] == ServerMessageType.ALERT
-        assert alert_msg["alert"]["alert_type"] == "off_center_gaze"
-        assert "gaze" in alert_msg["alert"]["message"].lower()
+        # A ping round-trip proves no alert was queued before it.
+        ws.send_json({"type": ClientMessageType.PING})
+        nxt = ws.receive_json()
+        assert nxt["type"] != ServerMessageType.ALERT
 
 
 def test_websocket_missing_face_alert(client):

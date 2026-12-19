@@ -82,6 +82,7 @@ export interface VisualMetrics {
   total_duration_seconds: number;
   frames_analyzed: number;
   face_detected_ratio: number;
+  /** @deprecated WP9: eye gaze is no longer used for feedback or shown. */
   centered_gaze_ratio: number;
   gaze_distribution: Record<string, number>;
   head_stability_score: number;
@@ -206,6 +207,7 @@ export interface SessionDetailResponse {
   audio_segments: AudioSegment[];
   audio_words: WordTimestamp[];
   visual_metrics?: VisualMetrics | null;
+  presentation?: PresentationAssessment | null;
   feature_vector?: SessionFeatureVector | null;
 }
 
@@ -499,6 +501,7 @@ export interface InterviewAnswer {
   voice_session_id?: string | null;
   transcript_edited?: boolean;
   communication?: AudioMetrics | null;
+  presentation?: PresentationAssessment | null;
 }
 
 /** A transcribed voice answer awaiting the candidate's confirmation (WP8). */
@@ -509,6 +512,7 @@ export interface VoiceTranscription {
   duration_seconds: number;
   word_count: number;
   communication: AudioMetrics;
+  presentation?: PresentationAssessment | null;
 }
 
 export interface RubricDimensionScore {
@@ -817,4 +821,97 @@ export interface GenerateQuestionsResponse {
   questions: BankQuestion[];
   rejected: { text: string; reason: string }[];
   warnings: string[];
+}
+
+// ---------------------------------------------------------------- WP9 presentation
+
+export const PRESENTATION_CATEGORY = "Professional Presentation & Non-verbal Communication";
+
+export type PresentationContext = "practice" | "interview";
+
+export type PresentationNotAssessedReason =
+  | "camera_off"
+  | "consent_missing"
+  | "consent_withdrawn"
+  | "insufficient_sample"
+  | "face_not_visible"
+  | "low_tracking_quality"
+  | "pose_not_tracked";
+
+/** Browser-side observations over one short window; no landmarks, no video, no gaze. */
+export interface PresentationWindow {
+  t_start: number;
+  t_end: number;
+  frames: number;
+  face_frames: number;
+  pose_frames: number;
+  yaw_deg: number | null;
+  pitch_deg: number | null;
+  roll_deg: number | null;
+  face_cx: number | null;
+  face_cy: number | null;
+  face_height: number | null;
+  head_motion: number | null;
+  hands_visible_frames: number;
+  wrist_speed: number | null;
+}
+
+export interface PresentationAnalyzerInfo {
+  engine: string;
+  version?: string | null;
+  models: string[];
+  sample_fps?: number | null;
+}
+
+export interface PresentationSubmission {
+  consent_id: string;
+  windows: PresentationWindow[];
+  analyzer?: PresentationAnalyzerInfo;
+}
+
+export interface PresentationDimension {
+  key: "framing" | "head_orientation" | "stability" | "hands";
+  label: string;
+  state: "assessed" | "not_assessed";
+  reason?: PresentationNotAssessedReason | null;
+  value?: number | null;
+  level?: string | null;
+  observation: string;
+  uncertainty?: "low" | "medium" | "high" | null;
+}
+
+export interface PresentationAssessment {
+  category: string;
+  state: "assessed" | "not_assessed";
+  reason?: PresentationNotAssessedReason | null;
+  message?: string | null;
+  consent_id?: string | null;
+  policy_version?: string | null;
+  observed_seconds: number;
+  windows: number;
+  tracking_quality?: number | null;
+  dimensions: PresentationDimension[];
+  observations: string[];
+  analyzer?: PresentationAnalyzerInfo | null;
+  affects_semantic_scores: false;
+  disclaimer: string;
+}
+
+export interface PresentationPolicy {
+  policy_version: string;
+  category: string;
+  title: string;
+  summary: string[];
+  retention: string;
+  analyzer: string;
+}
+
+export interface PresentationConsent {
+  consent_id: string;
+  context: PresentationContext;
+  interview_id?: string | null;
+  policy_version: string;
+  granted_at: string;
+  withdrawn_at?: string | null;
+  active: boolean;
 }

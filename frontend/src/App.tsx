@@ -219,8 +219,8 @@ export const App: React.FC = () => {
           <div>
             <strong>Beta Deployment Notice:</strong> Speech delivery analysis uses configured
             transcription ({accessStatus?.transcription_mode === "external_api" ? "External Whisper API" : "Local faster-whisper"}).
-            Client-side webcam landmark extraction is disabled in this beta build (no synthetic
-            visual scores are fabricated), and coaching uses rule-based heuristics unless an optional
+            Presentation feedback (camera) is optional, off by default and runs in your browser
+            only after you consent; it never uses eye contact and never changes answer scores. Coaching uses rule-based heuristics unless an optional
             AI provider is configured.{" "}
             {activeEmail
               ? `Signed in to isolated workspace: ${activeEmail}.`

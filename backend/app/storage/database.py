@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -725,6 +725,30 @@ class Database:
                 "ALTER TABLE answers ADD COLUMN transcript_edited INTEGER NOT NULL DEFAULT 0"
             )
 
+    def _migration_v10_presentation(self, conn: ConnectionAdapter) -> None:
+        """Migration 10: presentation consent records and per-recording summaries (WP9)."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS presentation_consents (
+                consent_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                context TEXT NOT NULL,
+                interview_id TEXT,
+                policy_version TEXT NOT NULL,
+                granted_at TEXT NOT NULL,
+                withdrawn_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_presentation_consents_owner "
+            "ON presentation_consents (owner_id, granted_at)"
+        )
+        if not self._has_column(conn, "sessions", "presentation_json"):
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN presentation_json TEXT NOT NULL DEFAULT '{}'"
+            )
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -763,6 +787,7 @@ class Database:
                     "resume_fields",
                     "candidate_profiles",
                     "questions",
+                    "presentation_consents",
                 }
                 missing = sorted(required - tables)
                 if missing:
@@ -854,6 +879,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (7, Database._migration_v7_question_bank),
     (8, Database._migration_v8_orchestrator),
     (9, Database._migration_v9_voice_communication),
+    (10, Database._migration_v10_presentation),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard

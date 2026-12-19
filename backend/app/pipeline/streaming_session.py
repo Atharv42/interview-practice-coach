@@ -24,7 +24,6 @@ from app.pipeline.transcription_provider import (
 from app.pipeline.visual_features import (
     compute_head_stability,
     compute_visual_metrics,
-    estimate_frame_gaze,
 )
 from app.storage.session_repository import SessionRepository
 
@@ -65,7 +64,6 @@ class StreamingSession:
 
         # Real-time state trackers
         self.last_face_seen_time: float = 0.0
-        self.last_center_gaze_time: float = 0.0
         self.last_speech_time: float = 0.0
         self.active_pause_start: float | None = None
         self.last_alert_timestamps: dict[str, float] = {}
@@ -155,37 +153,6 @@ class StreamingSession:
                 if alert:
                     alerts.append(alert)
 
-        # 2. Gaze centering check
-        is_centered = False
-        if frame.nose_tip and frame.left_iris and frame.right_iris:
-            iris_cx = (frame.left_iris.x + frame.right_iris.x) / 2.0
-            nose_x = frame.nose_tip.x
-            # Centered threshold
-            if abs(iris_cx - nose_x) < 0.045:
-                is_centered = True
-                self.last_center_gaze_time = elapsed_seconds
-        elif has_face:
-            # Fallback based on nose position
-            if frame.nose_tip and 0.40 <= frame.nose_tip.x <= 0.60:
-                is_centered = True
-                self.last_center_gaze_time = elapsed_seconds
-
-        if not is_centered and has_face:
-            off_gaze_duration = elapsed_seconds - self.last_center_gaze_time
-            if off_gaze_duration >= 3.5:
-                alert = self._create_alert(
-                    alert_type="off_center_gaze",
-                    message=(
-                        "Delivery focus: Gaze oriented away from camera. "
-                        "Look toward the upper lens."
-                    ),
-                    severity="caution",
-                    timestamp=elapsed_seconds,
-                    cooldown_seconds=6.0,
-                )
-                if alert:
-                    alerts.append(alert)
-
         # Build running metrics update
         update = self.get_live_update(elapsed_seconds)
         return update, alerts
@@ -196,24 +163,10 @@ class StreamingSession:
             elapsed_seconds = self.get_elapsed_seconds()
 
         total_frames = len(self.visual_frames)
-        centered_count = 0
-        gaze_eval_count = 0
-
-        for f in self.visual_frames:
-            gaze_dir = estimate_frame_gaze(f)
-            if gaze_dir is not None:
-                gaze_eval_count += 1
-                if gaze_dir == "center":
-                    centered_count += 1
-            elif f.nose_tip is not None:
-                gaze_eval_count += 1
-                if 0.42 <= f.nose_tip.x <= 0.58:
-                    centered_count += 1
 
         face_detected = (
             (self.visual_frames[-1].nose_tip is not None) if self.visual_frames else True
         )
-        gaze_ratio = (centered_count / gaze_eval_count) if gaze_eval_count > 0 else 0.0
         stability_score, _ = compute_head_stability(self.visual_frames)
         current_pause = (
             max(0.0, elapsed_seconds - self.active_pause_start)
@@ -226,7 +179,7 @@ class StreamingSession:
             current_wpm_estimate=None,
             recent_filler_count=0,
             current_pause_seconds=round(current_pause, 1),
-            centered_gaze_ratio=round(gaze_ratio, 2) if gaze_eval_count > 0 else None,
+            centered_gaze_ratio=None,  # deprecated (WP9): eye gaze is no longer estimated
             head_stability_score=stability_score if total_frames > 0 else None,
             face_detected=face_detected,
         )

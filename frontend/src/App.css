@@ -2181,3 +2181,18 @@ body {
 .communication-table td { padding: 3px 0; }
 .metric-not-assessed { display: inline-block; border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 0 6px; color: var(--text-muted); font-style: italic; }
 .communication-note { font-size: 0.75rem; margin: 6px 0 0; }
+
+/* WP9: Professional Presentation & Non-verbal Communication */
+.presentation-toggle { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.presentation-consent { max-width: 560px; }
+.presentation-consent .modal-title { display: flex; align-items: center; gap: 8px; }
+.presentation-consent-list { margin: 10px 0 10px 18px; font-size: 0.875rem; display: grid; gap: 6px; }
+.presentation-consent-small { font-size: 0.78rem; color: var(--text-muted); margin: 4px 0; }
+.presentation-consent-check { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0; font-size: 0.875rem; }
+.presentation-consent-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.presentation-level { margin-right: 4px; }
+.presentation-level.level-worth_reviewing { background: #fffbeb; color: #b45309; }
+.presentation-level.level-within_typical_range { background: #ecfdf5; color: #047857; }
+.presentation-meta { font-size: 0.78rem; margin-top: 4px; }
+.presentation-disclaimer { font-size: 0.72rem; color: var(--text-muted); margin: 6px 0 0; }
+.voice-camera-preview { width: 160px; height: 120px; object-fit: cover; border-radius: var(--radius-md); background: #0f172a; transform: scaleX(-1); }
