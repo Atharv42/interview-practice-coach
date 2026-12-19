@@ -56,7 +56,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             onClick={() => setActiveTab("interview")}
           >
             <MessageSquareText size={18} />
-            <span>Text Interview</span>
+            <span>Interview</span>
           </button>
 
           <button

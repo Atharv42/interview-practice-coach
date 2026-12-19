@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_FILENAME = "practice_coach.db"
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 SQLITE_SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -714,6 +714,17 @@ class Database:
                 "ALTER TABLE interviews ADD COLUMN orchestration_json TEXT NOT NULL DEFAULT '{}'"
             )
 
+    def _migration_v9_voice_communication(self, conn: ConnectionAdapter) -> None:
+        """Migration 9: communication metrics detail and transcript corrections (WP8)."""
+        if not self._has_column(conn, "audio_metrics", "communication_json"):
+            conn.execute(
+                "ALTER TABLE audio_metrics ADD COLUMN communication_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        if not self._has_column(conn, "answers", "transcript_edited"):
+            conn.execute(
+                "ALTER TABLE answers ADD COLUMN transcript_edited INTEGER NOT NULL DEFAULT 0"
+            )
+
     def get_schema_version(self) -> int:
         """Return latest applied schema migration version."""
         with self.connection() as conn:
@@ -842,6 +853,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[Database, ConnectionAdapter], None]], ...
     (6, Database._migration_v6_job_context_resume),
     (7, Database._migration_v7_question_bank),
     (8, Database._migration_v8_orchestrator),
+    (9, Database._migration_v9_voice_communication),
 )
 
 if MIGRATIONS[-1][0] != CURRENT_SCHEMA_VERSION:  # pragma: no cover - import-time guard

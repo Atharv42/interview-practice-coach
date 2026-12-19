@@ -176,8 +176,8 @@ def migrate_sqlite_to_target(
                         filler_words_ratio, filler_words_breakdown_json, pause_count,
                         total_pause_duration_seconds, average_pause_duration_seconds,
                         longest_pause_duration_seconds, pause_threshold_seconds,
-                        pauses_json, segments_json, words_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        pauses_json, segments_json, words_json, communication_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (session_id) DO NOTHING
                     """,
                     (
@@ -202,6 +202,7 @@ def migrate_sqlite_to_target(
                         a.get("pauses_json", "[]"),
                         a.get("segments_json", "[]"),
                         a.get("words_json", "[]"),
+                        a.get("communication_json") or "{}",
                     ),
                 )
 

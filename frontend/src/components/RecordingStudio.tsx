@@ -19,6 +19,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "../services/api";
+import { PracticeStreamV2 } from "../services/practiceStream";
 import { AudioMeter } from "./AudioMeter";
 import { requestPracticeMediaStream } from "../utils/media";
 import {
@@ -129,7 +130,7 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingChunkEncodesRef = useRef<Promise<void>[]>([]);
   const timerIntervalRef = useRef<number | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const wsRef = useRef<PracticeStreamV2 | null>(null);
   const wsFailedRef = useRef<boolean>(false);
   const wsTimeoutRef = useRef<number | null>(null);
 
@@ -246,120 +247,76 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
 
       let elapsedSec = 0;
 
-      // Connect WebSocket and wait briefly for handshake before starting MediaRecorder
-      // so chunk 0 (containing container header) is never lost.
+      // Connect the live stream (WebSocket protocol v2) and wait briefly for the handshake
+      // before starting MediaRecorder so chunk 0 (container header) is never lost.
       if (useRealtimeWs) {
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const finishInit = () => {
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-          };
-          const connectTimer = window.setTimeout(() => {
-            wsFailedRef.current = true;
-            finishInit();
-          }, 3000);
-
-          try {
-            const wsUrl = api.getWebSocketUrl();
-            const ws = new WebSocket(wsUrl);
-            wsRef.current = ws;
-
-            ws.onopen = () => {
-              const authMessage = api.getWebSocketAuthMessage();
-              if (authMessage) {
-                ws.send(authMessage);
+        const stream = new PracticeStreamV2(
+          {
+            title: questionTitle,
+            notes: sessionNotes.trim() || undefined,
+            language: "en",
+            save_to_database: true,
+          },
+          {
+            onAlert: (alert) => addLiveAlert(alert),
+            onServerError: (code, message) => console.warn("Live stream notice:", code, message),
+            onCompleted: async (report) => {
+              if (wsTimeoutRef.current) {
+                clearTimeout(wsTimeoutRef.current);
+                wsTimeoutRef.current = null;
               }
-              ws.send(
-                JSON.stringify({
-                  type: "stream_start",
-                  config: {
-                    title: questionTitle,
-                    notes: sessionNotes.trim() || undefined,
-                    language: "en",
-                    save_to_database: true,
-                  },
-                })
-              );
-            };
-
-            ws.onmessage = async (event) => {
-              try {
-                const msg = JSON.parse(event.data);
-                if (msg.type === "stream_ready") {
-                  clearTimeout(connectTimer);
-                  finishInit();
-                } else if (msg.type === "alert" && msg.alert) {
-                  addLiveAlert(msg.alert);
-                } else if (msg.type === "error" && msg.message) {
-                  console.warn("WebSocket server notice:", msg.message);
-                } else if (msg.type === "final_report" && msg.report) {
-                  if (wsTimeoutRef.current) {
-                    clearTimeout(wsTimeoutRef.current);
-                    wsTimeoutRef.current = null;
-                  }
-                  if (wsFailedRef.current) {
-                    return;
-                  }
-                  if (wsRef.current) {
-                    wsRef.current.close();
-                    wsRef.current = null;
-                  }
-                  if (msg.report.saved_to_db && msg.report.session_id && msg.report.audio_metrics) {
-                    try {
-                      const saved = await api.getSession(msg.report.session_id);
-                      setIsProcessing(false);
-                      setProcessingStatus("");
-                      onSessionCreated(saved);
-                      return;
-                    } catch (e) {
-                      console.warn("Could not retrieve session from WS report:", e);
-                    }
-                  }
-                  const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-                  await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
+              if (wsFailedRef.current) {
+                return;
+              }
+              wsRef.current = null;
+              if (report.saved_to_db && report.session_id && report.audio_metrics) {
+                try {
+                  const saved = await api.getSession(report.session_id);
+                  setIsProcessing(false);
+                  setProcessingStatus("");
+                  onSessionCreated(saved);
+                  return;
+                } catch (e) {
+                  console.warn("Could not retrieve session from live stream report:", e);
                 }
-              } catch {
-                // Non-JSON WS frame
               }
-            };
-
-            ws.onerror = () => {
+              const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+              await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
+            },
+            onClosed: async (reason) => {
+              // The stream ended without a report (idle timeout, lost connection): the full
+              // recording is still kept locally and uploaded in one piece instead.
+              console.warn("Live stream closed:", reason);
+              const awaitingReport = wsTimeoutRef.current !== null;
               wsFailedRef.current = true;
-              clearTimeout(connectTimer);
-              finishInit();
-            };
-
-            ws.onclose = () => {
-              clearTimeout(connectTimer);
-              finishInit();
-            };
-          } catch {
-            wsFailedRef.current = true;
-            clearTimeout(connectTimer);
-            finishInit();
+              wsRef.current = null;
+              if (awaitingReport && wsTimeoutRef.current) {
+                clearTimeout(wsTimeoutRef.current);
+                wsTimeoutRef.current = null;
+                const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+                await processAndSaveSession(audioBlob, "practice_recording.webm", elapsedSec);
+              }
+            },
           }
-        });
+        );
+        wsRef.current = stream;
+        const connected = await stream.connect(3000);
+        if (!connected) {
+          wsFailedRef.current = true;
+          stream.close();
+          wsRef.current = null;
+        }
       }
 
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           audioChunksRef.current.push(event.data);
 
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && !wsFailedRef.current) {
+          if (wsRef.current && !wsFailedRef.current) {
             const encodePromise = blobToBase64(event.data)
               .then((b64) => {
-                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(
-                    JSON.stringify({
-                      type: "audio_chunk",
-                      data: b64,
-                      elapsed_seconds: elapsedSec,
-                    })
-                  );
-                }
+                // Queued by the stream client while reconnecting or throttled; never dropped.
+                wsRef.current?.sendAudio(b64, elapsedSec);
               })
               .catch(() => {
                 // Ignore chunk streaming error
@@ -386,10 +343,10 @@ export const RecordingStudio: React.FC<RecordingStudioProps> = ({ onSessionCreat
           return;
         }
 
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && !wsFailedRef.current) {
+        if (wsRef.current && !wsFailedRef.current) {
           setIsProcessing(true);
           setProcessingStatus("Consolidating live stream metrics...");
-          wsRef.current.send(JSON.stringify({ type: "stream_stop" }));
+          wsRef.current.stop();
 
           // Safety timeout for cold transcription
           wsTimeoutRef.current = window.setTimeout(async () => {

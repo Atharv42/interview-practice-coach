@@ -3,7 +3,21 @@ end, decision log, evaluations."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response
+import os
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
+from starlette.concurrency import run_in_threadpool
 
 from app.config import load_settings
 from app.interview.jobs import EvaluationJobRunner
@@ -17,9 +31,13 @@ from app.interview.models import (
     SubmitAnswerRequest,
     SubmitAnswerResponse,
     TransitionRequest,
+    VoiceTranscriptionView,
 )
 from app.interview.repository import InterviewRepository
 from app.interview.service import InterviewError, InterviewService, summary
+from app.interview.voice import transcribe_voice_answer
+from app.pipeline.audio_validator import save_and_validate_upload
+from app.pipeline.transcription_provider import TranscriptionProvider
 from app.security import get_current_owner
 
 router = APIRouter(prefix="/interviews", tags=["Interviews (v2)"])
@@ -28,6 +46,11 @@ router = APIRouter(prefix="/interviews", tags=["Interviews (v2)"])
 def get_interview_repo() -> InterviewRepository:
     """Dependency provider (overridable in tests)."""
     return InterviewRepository()
+
+
+def get_voice_transcriber() -> TranscriptionProvider | None:
+    """Transcription provider for voice answers; None resolves the configured one per call."""
+    return None
 
 
 def _service(repo: InterviewRepository) -> InterviewService:
@@ -133,6 +156,7 @@ def submit_answer(
             payload.answer_text,
             idempotency_key,
             payload.expected_version,
+            voice_session_id=payload.voice_session_id,
         )
     except InterviewError as exc:
         raise _http(exc) from exc
@@ -140,6 +164,54 @@ def submit_answer(
     response.status_code = 200 if replayed else 201
     turn = next(t for t in detail.turns if t.turn_id == turn_id)
     return SubmitAnswerResponse(replayed=replayed, interview_version=detail.version, turn=turn)
+
+
+@router.post(
+    "/{interview_id}/turns/{turn_id}/voice",
+    response_model=VoiceTranscriptionView,
+    status_code=201,
+    summary="Transcribe a recorded voice answer (turn-based) for the candidate to confirm",
+    description=(
+        "Upload one recorded answer (.webm, .ogg, .wav, .mp3, .m4a, .flac). It is transcribed "
+        "with the configured speech-to-text provider and kept as a pending take; submit the "
+        "(optionally corrected) transcript with `voice_session_id` to the answer endpoint. "
+        "422 `no_speech` when nothing was said (nothing stored), 503 "
+        "`transcription_unavailable`, 413 `answer_too_long`."
+    ),
+)
+async def transcribe_voice(
+    interview_id: str,
+    turn_id: str,
+    file: UploadFile = File(..., description="Recorded answer"),
+    language: str | None = Form(default="en", max_length=8),
+    owner_id: str = Depends(get_current_owner),
+    repo: InterviewRepository = Depends(get_interview_repo),
+    transcriber: TranscriptionProvider | None = Depends(get_voice_transcriber),
+) -> VoiceTranscriptionView:
+    settings = load_settings()
+    temp_path: str | None = None
+    try:
+        temp_path, _ = await save_and_validate_upload(
+            file, settings.upload_temp_dir, max_bytes=settings.max_upload_size_bytes
+        )
+        return await run_in_threadpool(
+            transcribe_voice_answer,
+            repo,
+            owner_id,
+            interview_id,
+            turn_id,
+            temp_path,
+            language or None,
+            transcriber,
+        )
+    except InterviewError as exc:
+        raise _http(exc) from exc
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
 
 
 @router.post("/{interview_id}/turns/{turn_id}/skip", response_model=InterviewDetail)

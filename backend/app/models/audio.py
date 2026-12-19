@@ -1,5 +1,7 @@
 """Pydantic schemas for audio transcription, timestamps, and delivery metrics."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -30,6 +32,40 @@ class PauseDetail(BaseModel):
     duration: float = Field(..., ge=0.0, description="Pause duration in seconds")
     preceding_word: str | None = Field(None, description="Word preceding the pause")
     following_word: str | None = Field(None, description="Word following the pause")
+
+
+class MetricState(BaseModel):
+    """Whether a delivery metric was measured, and why not when it was not."""
+
+    state: Literal["assessed", "not_assessed"] = Field(..., description="Measurement state")
+    reason: str | None = Field(
+        None,
+        description=(
+            "Why the metric is not assessed: no_speech, insufficient_sample, "
+            "provider_did_not_report_confidence, audio_not_decodable"
+        ),
+    )
+
+
+class TranscriptConfidence(BaseModel):
+    """Transcription certainty indicators (word probabilities reported by the speech model)."""
+
+    mean_word_probability: float = Field(..., ge=0.0, le=1.0)
+    low_confidence_word_ratio: float = Field(..., ge=0.0, le=1.0)
+    low_confidence_threshold: float = Field(..., ge=0.0, le=1.0)
+
+
+class AudioQuality(BaseModel):
+    """Signal-level recording quality observations (not a judgement of the speaker)."""
+
+    clipping_ratio: float = Field(..., ge=0.0, le=1.0, description="Share of clipped samples")
+    peak_dbfs: float = Field(..., description="Peak level in dBFS")
+    rms_dbfs: float = Field(..., description="Overall RMS level in dBFS")
+    noise_floor_dbfs: float = Field(..., description="Level of the quietest 10% of frames")
+    estimated_snr_db: float = Field(..., description="Speech level minus noise floor in dB")
+    warnings: list[str] = Field(
+        default_factory=list, description="clipping, too_quiet, background_noise"
+    )
 
 
 class AudioMetrics(BaseModel):
@@ -70,6 +106,23 @@ class AudioMetrics(BaseModel):
     )
     pauses: list[PauseDetail] = Field(
         default_factory=list, description="Detailed list of detected pause intervals"
+    )
+    silence_ratio: float | None = Field(
+        None, ge=0.0, le=1.0, description="Share of the recording spent in pauses"
+    )
+    filler_detection: str = Field(
+        default="contextual_v1",
+        description="Filler rules: contextual_v1 counts like/so/right only in filler positions",
+    )
+    transcript_confidence: TranscriptConfidence | None = Field(
+        None, description="Word-probability indicators, when the speech model reports them"
+    )
+    audio_quality: AudioQuality | None = Field(
+        None, description="Recording quality observations, when the audio could be decoded"
+    )
+    metric_states: dict[str, MetricState] = Field(
+        default_factory=dict,
+        description="pace, fillers, pauses, transcript_confidence, audio_quality",
     )
 
 

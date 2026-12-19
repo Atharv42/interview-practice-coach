@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.api.sessions import get_session_repo
+from app.api.ws_v2 import run_v2
 from app.models.streaming import (
     ClientMessageType,
     ServerMessageType,
@@ -56,6 +57,9 @@ async def practice_streaming_endpoint(
 ) -> None:
     """Handle bidirectional real-time delivery mechanics streaming.
 
+    ``?v=2`` selects protocol v2 (envelopes, heartbeat, resume, backpressure; see
+    app/api/ws_v2.py and docs/websocket-protocol.md). Without it the v1 protocol below is used.
+
     Accepts live audio chunks and geometric visual landmark frames. Emits live
     pacing updates and delivery alerts. Consolidates final report when stream ends.
     """
@@ -78,6 +82,10 @@ async def practice_streaming_endpoint(
         if not owner_id:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=WS_REQUIRED_MESSAGE)
             return
+
+    if websocket.query_params.get("v") == "2":
+        await run_v2(websocket, owner_id, session_id, repo)
+        return
 
     active_session: StreamingSession | None = None
 

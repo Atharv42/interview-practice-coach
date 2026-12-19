@@ -14,8 +14,8 @@ from app.models.streaming import (
     StreamStartConfig,
 )
 from app.models.visual import VisualFrameSample, VisualMetrics
-from app.pipeline.audio_features import compute_audio_metrics
 from app.pipeline.audio_transcriber import AudioTranscriber
+from app.pipeline.communication import measure_recording
 from app.pipeline.transcription_provider import (
     TranscriptionProvider,
     TranscriptionUnavailableError,
@@ -308,9 +308,10 @@ class StreamingSession:
                         elif words:
                             audio_duration = max(w.end for w in words)
 
-                        audio_metrics = compute_audio_metrics(
+                        audio_metrics = measure_recording(
                             words=words,
-                            total_audio_duration=audio_duration,
+                            total_duration=audio_duration,
+                            audio_path=temp_file.name,
                             pause_threshold_seconds=self.config.pause_threshold_seconds,
                         )
                     except TranscriptionUnavailableError as exc:

@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from app.models.analytics import (
     AnalyticsDashboardResponse,
@@ -34,6 +35,29 @@ class SessionAlreadyExistsError(Exception):
 
 class SessionNotFoundError(Exception):
     """Raised when a requested session cannot be found in the database."""
+
+
+# Communication detail kept as JSON (schema v9) so new observations need no new columns.
+COMMUNICATION_FIELDS = (
+    "silence_ratio",
+    "filler_detection",
+    "transcript_confidence",
+    "audio_quality",
+    "metric_states",
+)
+
+
+def _communication_fields(row: Any) -> dict[str, Any]:
+    """Read communication_json; rows saved before schema v9 report the legacy filler rules."""
+    try:
+        raw = row["communication_json"]
+    except (KeyError, IndexError):
+        raw = None
+    data = json.loads(raw) if raw else {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("filler_detection", "lexicon_v0")
+    return {k: v for k, v in data.items() if k in COMMUNICATION_FIELDS}
 
 
 class SessionRepository:
@@ -187,6 +211,15 @@ class SessionRepository:
                     audio_metrics.longest_pause_duration_seconds if audio_metrics else 0.0
                 )
                 pause_thresh = audio_metrics.pause_threshold_seconds if audio_metrics else 0.5
+                communication_json = (
+                    json.dumps(
+                        audio_metrics.model_dump(
+                            include=set(COMMUNICATION_FIELDS), exclude_none=True
+                        )
+                    )
+                    if audio_metrics
+                    else "{}"
+                )
 
                 conn.execute(
                     """
@@ -197,8 +230,8 @@ class SessionRepository:
                         filler_words_ratio, filler_words_breakdown_json, pause_count,
                         total_pause_duration_seconds, average_pause_duration_seconds,
                         longest_pause_duration_seconds, pause_threshold_seconds,
-                        pauses_json, segments_json, words_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        pauses_json, segments_json, words_json, communication_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         session_id,
@@ -222,6 +255,7 @@ class SessionRepository:
                         pauses_json,
                         segments_json,
                         words_json,
+                        communication_json,
                     ),
                 )
 
@@ -350,6 +384,7 @@ class SessionRepository:
                         longest_pause_duration_seconds=audio_row["longest_pause_duration_seconds"],
                         pause_threshold_seconds=audio_row["pause_threshold_seconds"],
                         pauses=pauses,
+                        **_communication_fields(audio_row),
                     )
                 else:
                     audio_metrics = None

@@ -184,6 +184,13 @@ class InterviewRepository:
             )
             conn.execute("DELETE FROM interview_decisions WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM evaluations WHERE interview_id = ?", (interview_id,))
+            # Voice recordings (answers and unused takes) live in sessions: delete them too.
+            conn.execute(
+                "DELETE FROM sessions WHERE owner_id = ? AND (session_id IN "
+                "(SELECT session_id FROM answers WHERE interview_id = ? "
+                "AND session_id IS NOT NULL) OR notes LIKE ?)",
+                (owner_id, interview_id, self.voice_marker(interview_id, "%")),
+            )
             conn.execute("DELETE FROM answers WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM interview_turns WHERE interview_id = ?", (interview_id,))
             conn.execute("DELETE FROM interviews WHERE interview_id = ?", (interview_id,))
@@ -328,6 +335,63 @@ class InterviewRepository:
             item = dict(r)
             item["signals"] = json.loads(item.pop("signals_json") or "{}")
             out.append(item)
+        return out
+
+    # ------------------------------------------------------------------ voice recordings
+    @staticmethod
+    def voice_marker(interview_id: str, turn_id: str) -> str:
+        """Notes value tying a voice recording (sessions row) to one interview question."""
+        return f"Interview voice answer ({interview_id}/{turn_id})"
+
+    def voice_transcript(
+        self, owner_id: str, session_id: str, interview_id: str, turn_id: str
+    ) -> str | None:
+        """Transcript of the owner's recording for this question, or None if not found."""
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT a.transcript AS transcript FROM sessions s "
+                "JOIN audio_metrics a ON a.session_id = s.session_id "
+                "WHERE s.session_id = ? AND s.owner_id = ? AND s.notes = ?",
+                (session_id, owner_id, self.voice_marker(interview_id, turn_id)),
+            ).fetchone()
+        return (row["transcript"] or "") if row else None
+
+    def delete_unused_voice_takes(
+        self, owner_id: str, interview_id: str, turn_id: str | None = None
+    ) -> int:
+        """Delete recordings of this question (or interview) that never became an answer."""
+        pattern = (
+            self.voice_marker(interview_id, turn_id)
+            if turn_id
+            else self.voice_marker(interview_id, "%")
+        )
+        with self.db.connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE owner_id = ? AND notes LIKE ? AND session_id NOT IN "
+                "(SELECT session_id FROM answers WHERE session_id IS NOT NULL)",
+                (owner_id, pattern),
+            )
+            return cur.rowcount
+
+    def session_in_use(self, session_id: str) -> bool:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM answers WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        return row is not None
+
+    def voice_communication(self, owner_id: str, session_ids: list[str]) -> dict[str, Any]:
+        """Communication metrics (AudioMetrics) of voice answers, keyed by session_id."""
+        if not session_ids:
+            return {}
+        from app.storage.session_repository import SessionRepository
+
+        sessions = SessionRepository(db=self.db)
+        out: dict[str, Any] = {}
+        for sid in session_ids:
+            detail = sessions.get_session(sid, owner_id=owner_id)
+            if detail is not None and detail.audio_metrics is not None:
+                out[sid] = detail.audio_metrics.model_copy(update={"pauses": []})
         return out
 
     # ------------------------------------------------------------------ answers

@@ -29,6 +29,7 @@ import {
   InterviewEvaluation,
   InterviewListResponse,
   SubmitAnswerResponse,
+  VoiceTranscription,
   CandidateProfile,
   FieldCorrection,
   JobContext,
@@ -119,14 +120,30 @@ function buildAuthHeaders(extra?: Record<string, string>): Record<string, string
   return headers;
 }
 
+/** Error from the API, with the machine-readable code when the server sent one. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string | null = null
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     if (res.status === 401 && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("ipc:unauthorized"));
     }
     let errorMessage = `HTTP ${res.status}: ${res.statusText}`;
+    let errorCode: string | null = null;
     try {
       const errorJson = await res.json();
+      if (typeof errorJson.detail?.code === "string") {
+        errorCode = errorJson.detail.code;
+      }
       if (errorJson.detail) {
         errorMessage = typeof errorJson.detail === "string"
           ? errorJson.detail
@@ -139,7 +156,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
     } catch {
       // Non-JSON error
     }
-    throw new Error(errorMessage);
+    throw new ApiError(errorMessage, res.status, errorCode);
   }
   return res.json() as Promise<T>;
 }
@@ -537,7 +554,8 @@ export const api = {
     turnId: string,
     answerText: string,
     idempotencyKey: string,
-    expectedVersion?: number
+    expectedVersion?: number,
+    voiceSessionId?: string | null
   ): Promise<SubmitAnswerResponse> {
     const res = await fetch(
       `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/turns/${encodeURIComponent(turnId)}/answer`,
@@ -547,10 +565,36 @@ export const api = {
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKey,
         }),
-        body: JSON.stringify({ answer_text: answerText, expected_version: expectedVersion ?? null }),
+        body: JSON.stringify({
+          answer_text: answerText,
+          expected_version: expectedVersion ?? null,
+          voice_session_id: voiceSessionId ?? null,
+        }),
       }
     );
     return handleResponse<SubmitAnswerResponse>(res);
+  },
+
+  /**
+   * Upload one recorded voice answer for transcription (turn-based, not streaming). The
+   * transcript comes back for the candidate to confirm or correct before submitting it with
+   * submitInterviewAnswer(..., voiceSessionId). Errors carry codes: no_speech,
+   * transcription_unavailable, answer_too_long, turn_not_open.
+   */
+  async transcribeVoiceAnswer(
+    interviewId: string,
+    turnId: string,
+    audio: Blob,
+    filename = "answer.webm"
+  ): Promise<VoiceTranscription> {
+    const form = new FormData();
+    form.append("file", audio, filename);
+    form.append("language", "en");
+    const res = await fetch(
+      `${API_BASE}/api/v2/interviews/${encodeURIComponent(interviewId)}/turns/${encodeURIComponent(turnId)}/voice`,
+      { method: "POST", headers: buildAuthHeaders(), body: form }
+    );
+    return handleResponse<VoiceTranscription>(res);
   },
 
   async requestInterviewClarification(

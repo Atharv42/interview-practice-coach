@@ -40,6 +40,32 @@ export interface AudioMetrics {
   longest_pause_duration_seconds: number;
   pause_threshold_seconds: number;
   pauses: PauseDetail[];
+  silence_ratio?: number | null;
+  /** contextual_v1: like/so/right counted only in filler positions; lexicon_v0: older rows. */
+  filler_detection?: string;
+  transcript_confidence?: TranscriptConfidence | null;
+  audio_quality?: AudioQuality | null;
+  metric_states?: Record<string, MetricState>;
+}
+
+export interface MetricState {
+  state: "assessed" | "not_assessed";
+  reason?: string | null;
+}
+
+export interface TranscriptConfidence {
+  mean_word_probability: number;
+  low_confidence_word_ratio: number;
+  low_confidence_threshold: number;
+}
+
+export interface AudioQuality {
+  clipping_ratio: number;
+  peak_dbfs: number;
+  rms_dbfs: number;
+  noise_floor_dbfs: number;
+  estimated_snr_db: number;
+  warnings: string[];
 }
 
 export interface AudioAnalysisResponse {
@@ -470,6 +496,19 @@ export interface InterviewAnswer {
   answer_text: string;
   word_count: number;
   created_at: string;
+  voice_session_id?: string | null;
+  transcript_edited?: boolean;
+  communication?: AudioMetrics | null;
+}
+
+/** A transcribed voice answer awaiting the candidate's confirmation (WP8). */
+export interface VoiceTranscription {
+  voice_session_id: string;
+  transcript: string;
+  language: string;
+  duration_seconds: number;
+  word_count: number;
+  communication: AudioMetrics;
 }
 
 export interface RubricDimensionScore {
